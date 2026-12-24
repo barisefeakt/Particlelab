@@ -1,0 +1,200 @@
+import { describe, expect, it } from 'vitest';
+import bgVertSrc from '../shaders/bg.vert.glsl?raw';
+import bgFragSrc from '../shaders/bg.frag.glsl?raw';
+import speckVertSrc from '../shaders/speck.vert.glsl?raw';
+import speckFragSrc from '../shaders/speck.frag.glsl?raw';
+import cellVertSrc from '../shaders/cell.vert.glsl?raw';
+import cellFragSrc from '../shaders/cell.frag.glsl?raw';
+import { computeDepthMetrics, sortParticlesByZ } from '../renderer';
+import { MAX_PARTICLES, OpticsParams } from '../../sim/types';
+
+const DEFAULT_OPTICS: OpticsParams = {
+  focalDepth: 0.5,
+  foregroundTransparency: 1.0,
+  depthBlurIntensity: 1.0,
+  cellRadius: 13.5,
+};
+
+describe('sortParticlesByZ', () => {
+  const outIndices = new Int32Array(MAX_PARTICLES);
+  const tempIndices = new Int32Array(MAX_PARTICLES);
+  const keys = new Uint16Array(MAX_PARTICLES);
+  const hist = new Int32Array(256);
+
+  it('handles n=0 and n=1 edge cases safely', () => {
+    const posZ = new Float32Array(MAX_PARTICLES);
+    outIndices.fill(-1);
+
+    sortParticlesByZ(posZ, 0, 270, outIndices, tempIndices, keys, hist);
+    expect(outIndices[0]).toBe(-1);
+
+    posZ[0] = 120;
+    sortParticlesByZ(posZ, 1, 270, outIndices, tempIndices, keys, hist);
+    expect(outIndices[0]).toBe(0);
+  });
+
+  it('sorts random z values into monotonically non-decreasing order and preserves all indices', () => {
+    const n = 2500;
+    const worldDepth = 270;
+    const posZ = new Float32Array(MAX_PARTICLES);
+
+    // Deterministic LCG + out-of-range edge values
+    let s = 123456789;
+    for (let i = 0; i < n; i++) {
+      s = (Math.imul(1664525, s) + 1013904223) >>> 0;
+      const u = s / 4294967296;
+      if (i % 100 === 0) {
+        posZ[i] = -10.5;
+      } else if (i % 100 === 1) {
+        posZ[i] = worldDepth + 15.25;
+      } else {
+        posZ[i] = u * worldDepth;
+      }
+    }
+
+    sortParticlesByZ(posZ, n, worldDepth, outIndices, tempIndices, keys, hist);
+
+    const seen = new Uint8Array(n);
+    const invDepth = 65535 / worldDepth;
+    let prevKey = -1;
+    for (let k = 0; k < n; k++) {
+      const idx = outIndices[k];
+      expect(idx).toBeGreaterThanOrEqual(0);
+      expect(idx).toBeLessThan(n);
+      expect(seen[idx]).toBe(0);
+      seen[idx] = 1;
+
+      const raw = Math.floor(posZ[idx] * invDepth);
+      const clampedKey = raw <= 0 ? 0 : raw >= 65535 ? 65535 : raw;
+      expect(clampedKey).toBeGreaterThanOrEqual(prevKey);
+      prevKey = clampedKey;
+    }
+
+    // Verify z<=0 particles appear at the front and z>=D particles appear at the end
+    expect(posZ[outIndices[0]]).toBeLessThanOrEqual(0);
+    expect(posZ[outIndices[n - 1]]).toBeGreaterThanOrEqual(worldDepth);
+  });
+
+  it('preserves relative order for identical z values (radix stability) and handles worldDepth=0', () => {
+    const posZ = new Float32Array([50, 10, 50, 10, 50]);
+    sortParticlesByZ(posZ, 5, 100, outIndices, tempIndices, keys, hist);
+    expect(Array.from(outIndices.subarray(0, 5))).toEqual([1, 3, 0, 2, 4]);
+
+    sortParticlesByZ(posZ, 5, 0, outIndices, tempIndices, keys, hist);
+    expect(Array.from(outIndices.subarray(0, 5))).toEqual([0, 1, 2, 3, 4]);
+  });
+});
+
+describe('computeDepthMetrics', () => {
+  it('matches spec anchor points at z=0, 0.5, 1.0 when focalDepth=0.50', () => {
+    const far = computeDepthMetrics(0.0, DEFAULT_OPTICS);
+    expect(far.scale).toBeCloseTo(0.45, 5);
+    expect(far.fog).toBeCloseTo(0.65, 5);
+    expect(far.bNear).toBeCloseTo(0.0, 5);
+    expect(far.bFar).toBeCloseTo(0.15, 5);
+    expect(far.dofBlur).toBeCloseTo(0.15, 5);
+    expect(far.edgeSoft).toBeCloseTo(0.062, 5);
+    expect(far.alphaShell).toBeCloseTo(0.85, 5);
+    expect(far.alphaInterior).toBeCloseTo(0.35, 5);
+
+    const mid = computeDepthMetrics(0.5, DEFAULT_OPTICS);
+    expect(mid.scale).toBeCloseTo(0.45 + 1.4 * Math.pow(0.5, 1.15), 5);
+    expect(mid.fog).toBeLessThan(0.02);
+    expect(mid.bNear).toBeCloseTo(0.0, 5);
+    expect(mid.bFar).toBeCloseTo(0.0, 5);
+    expect(mid.dofBlur).toBeCloseTo(0.0, 5);
+    expect(mid.edgeSoft).toBeCloseTo(0.02, 5);
+    expect(mid.alphaShell).toBeCloseTo(0.95, 5);
+    expect(mid.alphaInterior).toBeCloseTo(0.85, 5);
+
+    const near = computeDepthMetrics(1.0, DEFAULT_OPTICS);
+    expect(near.scale).toBeCloseTo(1.85, 5);
+    expect(near.fog).toBeCloseTo(0.0, 5);
+    expect(near.bNear).toBeCloseTo(1.0, 5);
+    expect(near.bFar).toBeCloseTo(0.0, 5);
+    expect(near.dofBlur).toBeCloseTo(0.65, 5);
+    expect(near.edgeSoft).toBeCloseTo(0.202, 5);
+    expect(near.alphaShell).toBeCloseTo(0.27, 5);
+    expect(near.alphaInterior).toBeCloseTo(0.85 * 0.894, 4);
+  });
+
+  it('tracks focal racking (z_f=0.2 and z_f=0.8) and optics sliders correctly', () => {
+    const nearFocus = computeDepthMetrics(0.2, {
+      ...DEFAULT_OPTICS,
+      focalDepth: 0.2,
+    });
+    expect(nearFocus.dofBlur).toBeCloseTo(0.0, 5);
+    expect(nearFocus.alphaShell).toBeCloseTo(0.95, 5);
+
+    const farFocus = computeDepthMetrics(0.8, {
+      ...DEFAULT_OPTICS,
+      focalDepth: 0.8,
+    });
+    expect(farFocus.dofBlur).toBeCloseTo(0.0, 5);
+    expect(farFocus.fog).toBeLessThan(0.02);
+    expect(farFocus.alphaShell).toBeCloseTo(0.95, 5);
+
+    // Foreground transparency = 0 keeps foreground shell opaque
+    const opaqueFg = computeDepthMetrics(1.0, {
+      ...DEFAULT_OPTICS,
+      foregroundTransparency: 0.0,
+    });
+    expect(opaqueFg.alphaShell).toBeCloseTo(0.95, 5);
+    expect(opaqueFg.alphaInterior).toBeCloseTo(0.85, 5);
+
+    // Depth blur intensity = 0 removes blur; intensity = 2 clamps <= 0.90
+    const zeroBlur = computeDepthMetrics(1.0, {
+      ...DEFAULT_OPTICS,
+      depthBlurIntensity: 0.0,
+    });
+    expect(zeroBlur.dofBlur).toBe(0);
+    expect(zeroBlur.edgeSoft).toBeCloseTo(0.02, 5);
+
+    const maxBlur = computeDepthMetrics(1.0, {
+      ...DEFAULT_OPTICS,
+      depthBlurIntensity: 2.0,
+    });
+    expect(maxBlur.dofBlur).toBeCloseTo(0.9, 5);
+  });
+});
+
+describe('GLSL shader source contracts', () => {
+  const allShaders = [
+    ['bg.vert.glsl', bgVertSrc],
+    ['bg.frag.glsl', bgFragSrc],
+    ['speck.vert.glsl', speckVertSrc],
+    ['speck.frag.glsl', speckFragSrc],
+    ['cell.vert.glsl', cellVertSrc],
+    ['cell.frag.glsl', cellFragSrc],
+  ] as const;
+
+  it('uses GLSL ES 3.00 and has zero external texture or image fetches', () => {
+    for (const [name, src] of allShaders) {
+      expect(src.trimStart().startsWith('#version 300 es'), name).toBe(true);
+      expect(src).not.toMatch(/\bsampler2D\b/);
+      expect(src).not.toMatch(/\btexture\s*\(/);
+      expect(src).not.toMatch(/https?:\/\//i);
+      expect(src).not.toMatch(/data:image/i);
+    }
+  });
+
+  it('enforces background, speck, and procedural cell shader contracts', () => {
+    expect(bgFragSrc).toContain('uBgBase');
+    expect(bgFragSrc).toContain('uBgCenterGlow');
+    expect(bgFragSrc).toContain('uBgVignette');
+
+    expect(speckFragSrc).toContain('uSpeckColor * alpha');
+
+    expect(cellVertSrc).toContain('0.45 + 1.40 * pow(max(z, 1e-6), 1.15)');
+    expect(cellVertSrc).toContain('2.05');
+
+    expect(cellFragSrc).toContain('quadMask');
+    expect(cellFragSrc).toContain('1.0 - smoothstep(1.65, 2.05, distRaw)');
+    expect(cellFragSrc).toContain('alphaShell');
+    expect(cellFragSrc).toContain('alphaInterior');
+    expect(cellFragSrc).toContain('dofBlur');
+    expect(cellFragSrc).toContain('edgeSoft');
+    expect(cellFragSrc).toContain('outRgb * quadMask');
+    expect(cellFragSrc).toContain('outA * quadMask');
+  });
+});
