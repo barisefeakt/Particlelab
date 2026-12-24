@@ -4,11 +4,13 @@ import {
   MAX_PARTICLES,
   MAX_TYPES,
   MIN_TYPES,
+  type CameraState,
   type HudSnapshot,
   type OpticsParams,
   type ParticleBuffers,
   type SimParams,
   WORLD_HEIGHT,
+  WORLD_WIDTH,
 } from './types';
 
 function clamp(v: number, min: number, max: number): number {
@@ -45,14 +47,15 @@ export class ParticleEngine {
   private readonly matrixFlat: Float32Array;
 
   private worldWidth: number;
-  private readonly worldHeight: number = WORLD_HEIGHT;
+  private worldHeight: number;
   private worldDepth: number;
   private maxFloat32X: number;
+  private maxFloat32Y: number;
   private maxFloat32Z: number;
   private activeCount = 0;
   private activePresetId: string | null = null;
 
-  constructor(viewportWidth = 1280, viewportHeight = 720) {
+  constructor(worldWidth = WORLD_WIDTH, worldHeight = WORLD_HEIGHT) {
     this.buffers = {
       posX: new Float32Array(MAX_PARTICLES),
       posY: new Float32Array(MAX_PARTICLES),
@@ -76,9 +79,11 @@ export class ParticleEngine {
     }
     this.matrixFlat = new Float32Array(MAX_TYPES * MAX_TYPES);
 
-    this.worldWidth = WORLD_HEIGHT * Math.max(0.5, viewportWidth / Math.max(1, viewportHeight));
+    this.worldWidth = Math.max(200, worldWidth);
+    this.worldHeight = Math.max(200, worldHeight);
     this.worldDepth = this.params.depthRatio * this.params.rMax;
     this.maxFloat32X = floorToFloat32(this.worldWidth);
+    this.maxFloat32Y = floorToFloat32(this.worldHeight);
     this.maxFloat32Z = floorToFloat32(this.worldDepth);
 
     this.loadPreset('symbiosis');
@@ -105,6 +110,7 @@ export class ParticleEngine {
     const H = this.worldHeight;
     const D = this.worldDepth;
     const maxX = this.maxFloat32X;
+    const maxY = this.maxFloat32Y;
     const maxZ = this.maxFloat32Z;
     const halfW = W * 0.5;
     const halfH = H * 0.5;
@@ -309,7 +315,7 @@ export class ParticleEngine {
           y = 0;
           if (vy < 0) vy = -0.5 * vy;
         } else if (y > H) {
-          y = H;
+          y = maxY;
           if (vy > 0) vy = -0.5 * vy;
         }
       }
@@ -330,7 +336,7 @@ export class ParticleEngine {
         if (posY[i] >= H) posY[i] = 0;
       } else {
         if (posX[i] > W) posX[i] = maxX;
-        if (posY[i] > H) posY[i] = H;
+        if (posY[i] > H) posY[i] = maxY;
       }
       if (posZ[i] > D) posZ[i] = maxZ;
       velX[i] = vx;
@@ -339,20 +345,26 @@ export class ParticleEngine {
     }
   }
 
-  public resize(viewportW: number, viewportH: number): void {
-    const newWidth = WORLD_HEIGHT * Math.max(0.5, viewportW / Math.max(1, viewportH));
-    this.worldWidth = newWidth;
-    this.maxFloat32X = floorToFloat32(newWidth);
+  public resize(newWidth: number, newHeight: number): void {
+    const safeW = Math.max(200, newWidth);
+    const safeH = Math.max(200, newHeight);
+    this.worldWidth = safeW;
+    this.worldHeight = safeH;
+    this.maxFloat32X = floorToFloat32(safeW);
+    this.maxFloat32Y = floorToFloat32(safeH);
 
-    const posX = this.buffers.posX;
+    const { posX, posY } = this.buffers;
     const isWrap = this.params.boundaryMode === 'wrap';
 
     for (let i = 0; i < this.activeCount; i++) {
       if (isWrap) {
-        posX[i] = wrapCoord(posX[i], newWidth);
-        if (posX[i] >= newWidth) posX[i] = 0;
+        posX[i] = wrapCoord(posX[i], safeW);
+        if (posX[i] >= safeW) posX[i] = 0;
+        posY[i] = wrapCoord(posY[i], safeH);
+        if (posY[i] >= safeH) posY[i] = 0;
       } else {
         posX[i] = clamp(posX[i], 0, this.maxFloat32X);
+        posY[i] = clamp(posY[i], 0, this.maxFloat32Y);
       }
     }
   }
@@ -749,7 +761,7 @@ export class ParticleEngine {
           if (posY[i] >= H) posY[i] = 0;
         } else {
           posX[i] = clamp(posX[i], 0, this.maxFloat32X);
-          posY[i] = clamp(posY[i], 0, H);
+          posY[i] = clamp(posY[i], 0, this.maxFloat32Y);
         }
       }
     }
@@ -787,7 +799,7 @@ export class ParticleEngine {
     return { ...this.params };
   }
 
-  public getSnapshot(optics: OpticsParams, fps: number): HudSnapshot {
+  public getSnapshot(optics: OpticsParams, fps: number, camera?: CameraState): HudSnapshot {
     const numTypes = this.params.numTypes;
     const matrix: number[][] = new Array(numTypes);
     for (let r = 0; r < numTypes; r++) {
@@ -820,6 +832,10 @@ export class ParticleEngine {
       typeCounts,
       activePresetId: this.activePresetId,
       fps,
+      camera: camera
+        ? { ...camera }
+        : { x: this.worldWidth * 0.5, y: this.worldHeight * 0.5, zoom: 1 },
+      worldSize: this.getWorldSize(),
     };
   }
 

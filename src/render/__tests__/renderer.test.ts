@@ -178,20 +178,29 @@ describe('GLSL shader source contracts', () => {
     }
   });
 
-  it('enforces background, speck, and procedural cell shader contracts', () => {
+  it('enforces background, speck, and direct particle dot shader contracts', () => {
     expect(bgFragSrc).toContain('uBgBase');
     expect(bgFragSrc).toContain('uBgCenterGlow');
     expect(bgFragSrc).toContain('uBgVignette');
+    expect(bgFragSrc).toContain('uCamPos');
+    expect(bgFragSrc).toContain('uViewSize');
+    expect(bgFragSrc).toContain('uIsWrap');
 
     expect(speckFragSrc).toContain('uSpeckColor * alpha');
+    expect(speckVertSrc).toContain('uCamPos');
+    expect(speckVertSrc).toContain('uViewSize');
 
     expect(cellVertSrc).toContain('0.45 + 1.40 * pow(max(z, 1e-6), 1.15)');
     expect(cellVertSrc).toContain('2.05');
+    expect(cellVertSrc).toContain('uCamPos');
+    expect(cellVertSrc).toContain('uViewSize');
+    expect(cellVertSrc).toContain('uIsWrap');
+    expect(cellVertSrc).toContain('uMinDotRadius');
 
     expect(cellFragSrc).toContain('quadMask');
     expect(cellFragSrc).toContain('1.0 - smoothstep(1.65, 2.05, distRaw)');
+    expect(cellFragSrc).toContain('dotCov');
     expect(cellFragSrc).toContain('alphaShell');
-    expect(cellFragSrc).toContain('alphaInterior');
     expect(cellFragSrc).toContain('dofBlur');
     expect(cellFragSrc).toContain('edgeSoft');
     expect(cellFragSrc).toContain('outRgb * quadMask');

@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import type { BoundaryMode, HudSnapshot, OpticsParams, SimParams } from '../sim/types';
+import { type BoundaryMode, type HudSnapshot, MAX_PARTICLES, type OpticsParams, type SimParams } from '../sim/types';
 import { MatrixEditor } from './MatrixEditor';
 import { SpeciesBar } from './SpeciesBar';
 
@@ -8,6 +8,8 @@ export interface SimControllerApi {
   subscribe(listener: (snapshot: HudSnapshot) => void): () => void;
   setPaused(paused: boolean): void;
   resetPositions(): void;
+  resetView(): void;
+  zoomBy(factor: number): void;
   setMatrixValue(row: number, col: number, value: number): void;
   randomizeMatrix(): void;
   symmetrizeMatrix(): void;
@@ -33,10 +35,10 @@ function clamp(v: number, min: number, max: number): number {
 export const ControlPanel: React.FC<ControlPanelProps> = ({ snapshot, controller }) => {
   const [collapsed, setCollapsed] = useState(false);
 
-  const { params, optics, matrix, speciesSlots, typeCounts, activePresetId, fps } =
+  const { params, optics, matrix, speciesSlots, typeCounts, activePresetId, fps, camera, worldSize } =
     snapshot;
 
-  const totalCountSliderValue = clamp(params.totalParticles, 100, 5000);
+  const totalCountSliderValue = clamp(params.totalParticles, 100, MAX_PARTICLES);
   const roundedFps = Math.round(fps);
 
   const handleBoundaryChange = (mode: BoundaryMode) => {
@@ -56,8 +58,8 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({ snapshot, controller
       >
         <span className={`hud-pill-dot${params.paused ? ' is-paused' : ''}`} />
         <span className="hud-pill-stats">
-          {params.numTypes} sp &middot; {params.totalParticles.toLocaleString()} cells &middot;{' '}
-          {roundedFps} FPS
+          {params.numTypes} sp &middot; {params.totalParticles.toLocaleString()} pts &middot;{' '}
+          {camera.zoom.toFixed(2)}&times; &middot; {roundedFps} FPS
         </span>
         <span className="hud-pill-chevron">{collapsed ? '▾ Controls' : '▴ Hide'}</span>
       </button>
@@ -67,7 +69,7 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({ snapshot, controller
           <header className="hud-header">
             <div className="hud-title-group">
               <h1 className="hud-title">ParticleLab</h1>
-              <span className="hud-subtitle">Microscopic 3D Fluid</span>
+              <span className="hud-subtitle">3D Particle Space</span>
             </div>
             <div className="btn-row">
               <button
@@ -131,7 +133,7 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({ snapshot, controller
                     type="range"
                     className="slider-input"
                     min={100}
-                    max={5000}
+                    max={MAX_PARTICLES}
                     step={50}
                     value={totalCountSliderValue}
                     onChange={(e) =>
@@ -265,13 +267,73 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({ snapshot, controller
               </div>
             </section>
 
+            <section className="hud-section" aria-label="Viewport and Map">
+              <div className="section-header">
+                <h2 className="section-title">Map &amp; Camera</h2>
+                <span className="section-meta">
+                  {Math.round(worldSize.width)}&times;{Math.round(worldSize.height)} &middot;{' '}
+                  {camera.zoom.toFixed(2)}&times;
+                </span>
+              </div>
+              <div className="btn-row">
+                <button
+                  type="button"
+                  className="btn btn-compact btn-grow"
+                  aria-label="Zoom out"
+                  onClick={() => controller.zoomBy(1 / 1.25)}
+                >
+                  &minus; Zoom
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-compact btn-grow"
+                  onClick={() => controller.resetView()}
+                >
+                  Reset View
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-compact btn-grow"
+                  aria-label="Zoom in"
+                  onClick={() => controller.zoomBy(1.25)}
+                >
+                  + Zoom
+                </button>
+              </div>
+              <span className="matrix-hint">
+                Drag to pan &middot; Scroll to zoom &middot; Double-click to reset
+              </span>
+            </section>
+
             <section className="hud-section" aria-label="Microscope Optics">
               <div className="section-header">
-                <h2 className="section-title">Microscope Optics</h2>
+                <h2 className="section-title">Optics &amp; Depth</h2>
                 <span className="section-meta">Depth of Field</span>
               </div>
 
               <div className="slider-list">
+                <div className="slider-field">
+                  <div className="slider-label-row">
+                    <label className="slider-label" htmlFor="ctrl-dot-size">
+                      Dot Size
+                    </label>
+                    <span className="slider-value">{optics.cellRadius.toFixed(1)}</span>
+                  </div>
+                  <input
+                    id="ctrl-dot-size"
+                    type="range"
+                    className="slider-input"
+                    min={3}
+                    max={14}
+                    step={0.5}
+                    value={optics.cellRadius}
+                    onChange={(e) =>
+                      controller.updateOptics({
+                        cellRadius: parseFloat(e.target.value),
+                      })
+                    }
+                  />
+                </div>
                 <div className="slider-field">
                   <div className="slider-label-row">
                     <label className="slider-label" htmlFor="ctrl-focal-depth">

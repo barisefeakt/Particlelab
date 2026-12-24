@@ -84,8 +84,8 @@ export const SpeciesBar: React.FC<SpeciesBarProps> = ({
               <span
                 className="swatch-dot"
                 style={{
-                  backgroundColor: entry.cytoplasmHex,
-                  borderColor: entry.membraneHex,
+                  backgroundColor: entry.membraneHex,
+                  borderColor: 'rgba(255, 255, 255, 0.45)',
                 }}
               />
               <span className="species-chip-name">{entry.name}</span>
@@ -134,13 +134,13 @@ export const SpeciesBar: React.FC<SpeciesBarProps> = ({
             <span
               className="swatch-dot swatch-dot-lg"
               style={{
-                backgroundColor: selectedSpecies.cytoplasmHex,
-                borderColor: selectedSpecies.membraneHex,
+                backgroundColor: selectedSpecies.membraneHex,
+                borderColor: 'rgba(255, 255, 255, 0.45)',
               }}
             />
             <span>{selectedSpecies.name}</span>
           </span>
-          <span className="slider-value">{selectedCount} cells</span>
+          <span className="slider-value">{selectedCount} pts</span>
         </div>
 
         <input

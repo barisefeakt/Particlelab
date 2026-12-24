@@ -187,8 +187,8 @@ export const MatrixEditor: React.FC<MatrixEditorProps> = ({
                 <span
                   className="swatch-dot"
                   style={{
-                    backgroundColor: species.cytoplasmHex,
-                    borderColor: species.membraneHex,
+                    backgroundColor: species.membraneHex,
+                    borderColor: 'rgba(255, 255, 255, 0.45)',
                   }}
                 />
               </div>
@@ -203,8 +203,8 @@ export const MatrixEditor: React.FC<MatrixEditorProps> = ({
                   <span
                     className="swatch-dot"
                     style={{
-                      backgroundColor: rowSpecies.cytoplasmHex,
-                      borderColor: rowSpecies.membraneHex,
+                      backgroundColor: rowSpecies.membraneHex,
+                      borderColor: 'rgba(255, 255, 255, 0.45)',
                     }}
                   />
                 </div>
@@ -257,16 +257,16 @@ export const MatrixEditor: React.FC<MatrixEditorProps> = ({
                   <span
                     className="swatch-dot"
                     style={{
-                      backgroundColor: editingRowSpecies.cytoplasmHex,
-                      borderColor: editingRowSpecies.membraneHex,
+                      backgroundColor: editingRowSpecies.membraneHex,
+                      borderColor: 'rgba(255, 255, 255, 0.45)',
                     }}
                   />
                   <span>&rarr;</span>
                   <span
                     className="swatch-dot"
                     style={{
-                      backgroundColor: editingColSpecies.cytoplasmHex,
-                      borderColor: editingColSpecies.membraneHex,
+                      backgroundColor: editingColSpecies.membraneHex,
+                      borderColor: 'rgba(255, 255, 255, 0.45)',
                     }}
                   />
                   <span>

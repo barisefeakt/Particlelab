@@ -9,15 +9,19 @@ import {
   BG_BASE_RGB,
   BG_CENTER_GLOW_RGB,
   BG_VIGNETTE_RGB,
-  SPECIES_CYTOPLASM_RGB,
   SPECIES_MEMBRANE_RGB,
-  SPECIES_NUCLEUS_RGB,
-  SPECIES_ORGANELLE_RGB,
 } from '../config/palette';
-import { MAX_PARTICLES, OpticsParams, ParticleBuffers } from '../sim/types';
+import {
+  type BoundaryMode,
+  type CameraState,
+  MAX_PARTICLES,
+  type OpticsParams,
+  type ParticleBuffers,
+} from '../sim/types';
+import { getViewSize } from './camera';
 
 const AMBIENT_SPECK_COUNT = 90;
-const INSTANCE_FLOATS = 7;
+const INSTANCE_FLOATS = 4;
 
 export interface DepthMetrics {
   scale: number;
@@ -224,8 +228,17 @@ export class WebGLRenderer {
   private readonly speckVao: WebGLVertexArrayObject;
   private readonly cellVao: WebGLVertexArrayObject;
 
+  private readonly bgUniforms: {
+    camPos: WebGLUniformLocation | null;
+    viewSize: WebGLUniformLocation | null;
+    worldSize: WebGLUniformLocation | null;
+    isWrap: WebGLUniformLocation | null;
+  };
+
   private readonly speckUniforms: {
     worldSize: WebGLUniformLocation | null;
+    camPos: WebGLUniformLocation | null;
+    viewSize: WebGLUniformLocation | null;
     cellRadius: WebGLUniformLocation | null;
     time: WebGLUniformLocation | null;
   };
@@ -233,8 +246,11 @@ export class WebGLRenderer {
   private readonly cellUniforms: {
     worldSize: WebGLUniformLocation | null;
     worldDepth: WebGLUniformLocation | null;
+    camPos: WebGLUniformLocation | null;
+    viewSize: WebGLUniformLocation | null;
+    isWrap: WebGLUniformLocation | null;
     cellRadius: WebGLUniformLocation | null;
-    time: WebGLUniformLocation | null;
+    minDotRadius: WebGLUniformLocation | null;
     focalDepth: WebGLUniformLocation | null;
     fgTransparency: WebGLUniformLocation | null;
     depthBlurIntensity: WebGLUniformLocation | null;
@@ -331,7 +347,7 @@ export class WebGLRenderer {
 
     gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, this.quadIbo);
 
-    // Cell VAO
+    // Particle Dot VAO (4 floats per instance: posX, posY, posZ, typeSlot)
     gl.bindBuffer(gl.ARRAY_BUFFER, this.cellInstanceVbo);
     gl.bufferData(gl.ARRAY_BUFFER, this.instanceData.byteLength, gl.DYNAMIC_DRAW);
 
@@ -350,18 +366,10 @@ export class WebGLRenderer {
     gl.vertexAttribPointer(2, 1, gl.FLOAT, false, stride, 12);
     gl.vertexAttribDivisor(2, 1);
 
-    gl.enableVertexAttribArray(3);
-    gl.vertexAttribPointer(3, 1, gl.FLOAT, false, stride, 16);
-    gl.vertexAttribDivisor(3, 1);
-
-    gl.enableVertexAttribArray(4);
-    gl.vertexAttribPointer(4, 2, gl.FLOAT, false, stride, 20);
-    gl.vertexAttribDivisor(4, 1);
-
     gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, this.quadIbo);
     gl.bindVertexArray(null);
 
-    // Static background uniforms
+    // Static background uniforms + cached dynamic locations
     gl.useProgram(this.bgProgram);
     gl.uniform3fv(gl.getUniformLocation(this.bgProgram, 'uBgBase'), BG_BASE_RGB);
     gl.uniform3fv(gl.getUniformLocation(this.bgProgram, 'uBgVignette'), BG_VIGNETTE_RGB);
@@ -369,6 +377,12 @@ export class WebGLRenderer {
       gl.getUniformLocation(this.bgProgram, 'uBgCenterGlow'),
       BG_CENTER_GLOW_RGB
     );
+    this.bgUniforms = {
+      camPos: gl.getUniformLocation(this.bgProgram, 'uCamPos'),
+      viewSize: gl.getUniformLocation(this.bgProgram, 'uViewSize'),
+      worldSize: gl.getUniformLocation(this.bgProgram, 'uWorldSize'),
+      isWrap: gl.getUniformLocation(this.bgProgram, 'uIsWrap'),
+    };
 
     // Static speck uniforms + cached dynamic locations
     gl.useProgram(this.speckProgram);
@@ -378,11 +392,13 @@ export class WebGLRenderer {
     );
     this.speckUniforms = {
       worldSize: gl.getUniformLocation(this.speckProgram, 'uWorldSize'),
+      camPos: gl.getUniformLocation(this.speckProgram, 'uCamPos'),
+      viewSize: gl.getUniformLocation(this.speckProgram, 'uViewSize'),
       cellRadius: gl.getUniformLocation(this.speckProgram, 'uCellRadius'),
       time: gl.getUniformLocation(this.speckProgram, 'uTime'),
     };
 
-    // Static cell palette uniforms + cached dynamic locations
+    // Static particle dot palette uniforms + cached dynamic locations
     gl.useProgram(this.cellProgram);
     gl.uniform3fv(gl.getUniformLocation(this.cellProgram, 'uBgBase'), BG_BASE_RGB);
     gl.uniform3fv(
@@ -390,27 +406,15 @@ export class WebGLRenderer {
         gl.getUniformLocation(this.cellProgram, 'uMembraneColors'),
       SPECIES_MEMBRANE_RGB
     );
-    gl.uniform3fv(
-      gl.getUniformLocation(this.cellProgram, 'uCytoplasmColors[0]') ??
-        gl.getUniformLocation(this.cellProgram, 'uCytoplasmColors'),
-      SPECIES_CYTOPLASM_RGB
-    );
-    gl.uniform3fv(
-      gl.getUniformLocation(this.cellProgram, 'uNucleusColors[0]') ??
-        gl.getUniformLocation(this.cellProgram, 'uNucleusColors'),
-      SPECIES_NUCLEUS_RGB
-    );
-    gl.uniform3fv(
-      gl.getUniformLocation(this.cellProgram, 'uOrganelleColors[0]') ??
-        gl.getUniformLocation(this.cellProgram, 'uOrganelleColors'),
-      SPECIES_ORGANELLE_RGB
-    );
 
     this.cellUniforms = {
       worldSize: gl.getUniformLocation(this.cellProgram, 'uWorldSize'),
       worldDepth: gl.getUniformLocation(this.cellProgram, 'uWorldDepth'),
+      camPos: gl.getUniformLocation(this.cellProgram, 'uCamPos'),
+      viewSize: gl.getUniformLocation(this.cellProgram, 'uViewSize'),
+      isWrap: gl.getUniformLocation(this.cellProgram, 'uIsWrap'),
       cellRadius: gl.getUniformLocation(this.cellProgram, 'uCellRadius'),
-      time: gl.getUniformLocation(this.cellProgram, 'uTime'),
+      minDotRadius: gl.getUniformLocation(this.cellProgram, 'uMinDotRadius'),
       focalDepth: gl.getUniformLocation(this.cellProgram, 'uFocalDepth'),
       fgTransparency: gl.getUniformLocation(this.cellProgram, 'uFgTransparency'),
       depthBlurIntensity: gl.getUniformLocation(
@@ -440,32 +444,46 @@ export class WebGLRenderer {
     worldDepth: number,
     speciesSlots: Uint8Array,
     optics: OpticsParams,
-    timeSeconds: number
+    timeSeconds: number,
+    camera: CameraState = { x: worldWidth * 0.5, y: worldHeight * 0.5, zoom: 1 },
+    boundaryMode: BoundaryMode = 'wrap',
+    cssWidth: number = Math.max(1, this.canvas.clientWidth || this.canvas.width || 1280),
+    cssHeight: number = Math.max(1, this.canvas.clientHeight || this.canvas.height || 720)
   ): void {
     if (this.disposed) return;
     const gl = this.gl;
     const count = Math.max(0, Math.min(activeCount, MAX_PARTICLES));
+    const isWrap = boundaryMode === 'wrap' ? 1.0 : 0.0;
+    const safeCssH = Math.max(1, cssHeight);
+    const { viewWidth, viewHeight } = getViewSize(camera.zoom, cssWidth, safeCssH);
+    const minDotRadius = 1.8 * (viewHeight / safeCssH);
 
     gl.disable(gl.DEPTH_TEST);
 
-    // 1. Background pass
+    // 1. Background pass (midnight indigo + world grid + bounds)
     gl.disable(gl.BLEND);
     gl.useProgram(this.bgProgram);
+    gl.uniform2f(this.bgUniforms.camPos, camera.x, camera.y);
+    gl.uniform2f(this.bgUniforms.viewSize, viewWidth, viewHeight);
+    gl.uniform2f(this.bgUniforms.worldSize, worldWidth, worldHeight);
+    gl.uniform1f(this.bgUniforms.isWrap, isWrap);
     gl.bindVertexArray(this.bgVao);
     gl.drawElements(gl.TRIANGLES, 6, gl.UNSIGNED_SHORT, 0);
 
-    // 2. Premultiplied alpha blending for specks and cells
+    // 2. Premultiplied alpha blending for specks and dots
     gl.enable(gl.BLEND);
     gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
 
     gl.useProgram(this.speckProgram);
     gl.uniform2f(this.speckUniforms.worldSize, worldWidth, worldHeight);
+    gl.uniform2f(this.speckUniforms.camPos, camera.x, camera.y);
+    gl.uniform2f(this.speckUniforms.viewSize, viewWidth, viewHeight);
     gl.uniform1f(this.speckUniforms.cellRadius, optics.cellRadius);
     gl.uniform1f(this.speckUniforms.time, timeSeconds);
     gl.bindVertexArray(this.speckVao);
     gl.drawElementsInstanced(gl.TRIANGLES, 6, gl.UNSIGNED_SHORT, 0, AMBIENT_SPECK_COUNT);
 
-    // 3. Sorted instanced cells pass
+    // 3. Back-to-front sorted direct particle dots pass
     if (count > 0) {
       sortParticlesByZ(
         buffers.posZ,
@@ -484,9 +502,6 @@ export class WebGLRenderer {
         this.instanceData[base + 1] = buffers.posY[idx];
         this.instanceData[base + 2] = buffers.posZ[idx];
         this.instanceData[base + 3] = speciesSlots[buffers.type[idx]] ?? 0;
-        this.instanceData[base + 4] = buffers.seed[idx];
-        this.instanceData[base + 5] = buffers.velX[idx];
-        this.instanceData[base + 6] = buffers.velY[idx];
       }
 
       gl.bindBuffer(gl.ARRAY_BUFFER, this.cellInstanceVbo);
@@ -499,8 +514,11 @@ export class WebGLRenderer {
       gl.useProgram(this.cellProgram);
       gl.uniform2f(this.cellUniforms.worldSize, worldWidth, worldHeight);
       gl.uniform1f(this.cellUniforms.worldDepth, worldDepth);
+      gl.uniform2f(this.cellUniforms.camPos, camera.x, camera.y);
+      gl.uniform2f(this.cellUniforms.viewSize, viewWidth, viewHeight);
+      gl.uniform1f(this.cellUniforms.isWrap, isWrap);
       gl.uniform1f(this.cellUniforms.cellRadius, optics.cellRadius);
-      gl.uniform1f(this.cellUniforms.time, timeSeconds);
+      gl.uniform1f(this.cellUniforms.minDotRadius, minDotRadius);
       gl.uniform1f(this.cellUniforms.focalDepth, optics.focalDepth);
       gl.uniform1f(
         this.cellUniforms.fgTransparency,

@@ -11,7 +11,7 @@ export interface PresetDefinition {
 
 export const DEFAULT_SIM_PARAMS: SimParams = {
   numTypes: 5,
-  totalParticles: 2200,
+  totalParticles: 3000,
   forceStrength: 420,
   rMax: 90,
   beta: 0.30,
@@ -25,14 +25,14 @@ export const DEFAULT_OPTICS_PARAMS: OpticsParams = {
   focalDepth: 0.50,
   foregroundTransparency: 1.00,
   depthBlurIntensity: 1.00,
-  cellRadius: 13.5,
+  cellRadius: 6.5,
 };
 
 export const PRESETS: readonly PresetDefinition[] = [
   {
     id: 'symbiosis',
     name: 'Symbiosis',
-    description: 'Balanced mutualistic attract/repel cycles forming orbiting cellular colonies.',
+    description: 'Balanced mutualistic attract/repel cycles forming orbiting particle colonies.',
     numTypes: 5,
     matrix: [
       [ 0.35,  0.65, -0.25, -0.40,  0.20],

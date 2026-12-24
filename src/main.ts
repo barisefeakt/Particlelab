@@ -1,9 +1,15 @@
 import { createElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { DEFAULT_OPTICS_PARAMS } from './config/presets';
+import {
+  createDefaultCamera,
+  normalizeCameraPosition,
+  panCameraByPixels,
+  zoomCameraAtPoint,
+} from './render/camera';
 import { WebGLRenderer } from './render/renderer';
 import { ParticleEngine } from './sim/engine';
-import type { HudSnapshot, OpticsParams, SimParams } from './sim/types';
+import type { CameraState, HudSnapshot, OpticsParams, SimParams } from './sim/types';
 import { App, type SimControllerApi } from './ui/App';
 import './ui/styles.css';
 
@@ -18,6 +24,13 @@ export class SimController implements SimControllerApi {
   private readonly optics: OpticsParams;
   private readonly listeners = new Set<(snapshot: HudSnapshot) => void>();
 
+  private camera: CameraState;
+  private cssWidth = 1280;
+  private cssHeight = 720;
+  private panPointerId: number | null = null;
+  private lastPointerX = 0;
+  private lastPointerY = 0;
+
   private resizeObserver: ResizeObserver | null = null;
   private rafId: number | null = null;
   private startTimeMs = 0;
@@ -29,14 +42,18 @@ export class SimController implements SimControllerApi {
   constructor(canvas: HTMLCanvasElement) {
     this.canvas = canvas;
     const { cssWidth, cssHeight, dpr } = this.measureViewport();
-    this.engine = new ParticleEngine(cssWidth, cssHeight);
+    this.cssWidth = cssWidth;
+    this.cssHeight = cssHeight;
+    this.engine = new ParticleEngine();
+    const world = this.engine.getWorldSize();
+    this.camera = createDefaultCamera(world.width, world.height);
     this.optics = { ...DEFAULT_OPTICS_PARAMS };
     this.renderer = new WebGLRenderer(canvas);
 
-    this.engine.resize(cssWidth, cssHeight);
     this.renderer.resize(cssWidth, cssHeight, dpr);
 
     this.bindResizeHandlers();
+    this.bindCameraHandlers();
   }
 
   public start(): void {
@@ -60,12 +77,21 @@ export class SimController implements SimControllerApi {
       this.resizeObserver = null;
     }
     window.removeEventListener('resize', this.handleResize);
+    window.removeEventListener('keydown', this.handleKeyDown);
+    this.canvas.removeEventListener('pointerdown', this.handlePointerDown);
+    this.canvas.removeEventListener('pointermove', this.handlePointerMove);
+    this.canvas.removeEventListener('pointerup', this.handlePointerUp);
+    this.canvas.removeEventListener('pointercancel', this.handlePointerUp);
+    this.canvas.removeEventListener('contextmenu', this.handleContextMenu);
+    this.canvas.removeEventListener('wheel', this.handleWheel);
+    this.canvas.removeEventListener('dblclick', this.handleDoubleClick);
+    this.canvas.classList.remove('is-panning');
     this.listeners.clear();
     this.renderer.dispose();
   }
 
   public getSnapshot(): HudSnapshot {
-    return this.engine.getSnapshot(this.optics, this.fps);
+    return this.engine.getSnapshot(this.optics, this.fps, this.camera);
   }
 
   public subscribe(listener: (snapshot: HudSnapshot) => void): () => void {
@@ -132,6 +158,40 @@ export class SimController implements SimControllerApi {
 
   public updateParams(patch: Partial<SimParams>): void {
     this.engine.updateParams(patch);
+    if (patch.boundaryMode !== undefined) {
+      const world = this.engine.getWorldSize();
+      const norm = normalizeCameraPosition(
+        this.camera.x,
+        this.camera.y,
+        world.width,
+        world.height,
+        patch.boundaryMode
+      );
+      this.camera = { x: norm.x, y: norm.y, zoom: this.camera.zoom };
+    }
+    this.notifyNow();
+  }
+
+  public resetView(): void {
+    const world = this.engine.getWorldSize();
+    this.camera = createDefaultCamera(world.width, world.height);
+    this.notifyNow();
+  }
+
+  public zoomBy(factor: number): void {
+    const world = this.engine.getWorldSize();
+    const boundaryMode = this.engine.getParams().boundaryMode;
+    this.camera = zoomCameraAtPoint(
+      this.camera,
+      factor,
+      this.cssWidth * 0.5,
+      this.cssHeight * 0.5,
+      this.cssWidth,
+      this.cssHeight,
+      world.width,
+      world.height,
+      boundaryMode
+    );
     this.notifyNow();
   }
 
@@ -168,10 +228,130 @@ export class SimController implements SimControllerApi {
     }
   }
 
+  private bindCameraHandlers(): void {
+    this.canvas.addEventListener('pointerdown', this.handlePointerDown);
+    this.canvas.addEventListener('pointermove', this.handlePointerMove);
+    this.canvas.addEventListener('pointerup', this.handlePointerUp);
+    this.canvas.addEventListener('pointercancel', this.handlePointerUp);
+    this.canvas.addEventListener('contextmenu', this.handleContextMenu);
+    this.canvas.addEventListener('wheel', this.handleWheel, { passive: false });
+    this.canvas.addEventListener('dblclick', this.handleDoubleClick);
+    window.addEventListener('keydown', this.handleKeyDown);
+  }
+
+  private readonly handlePointerDown = (e: PointerEvent): void => {
+    if (this.disposed) return;
+    if (e.pointerType === 'mouse' && e.button !== 0 && e.button !== 1 && e.button !== 2) {
+      return;
+    }
+    this.panPointerId = e.pointerId;
+    this.lastPointerX = e.clientX;
+    this.lastPointerY = e.clientY;
+    this.canvas.classList.add('is-panning');
+    if (typeof this.canvas.setPointerCapture === 'function') {
+      try {
+        this.canvas.setPointerCapture(e.pointerId);
+      } catch {
+        // Ignore capture errors on synthetic pointer events
+      }
+    }
+  };
+
+  private readonly handlePointerMove = (e: PointerEvent): void => {
+    if (this.disposed || this.panPointerId !== e.pointerId) return;
+    const dx = e.clientX - this.lastPointerX;
+    const dy = e.clientY - this.lastPointerY;
+    this.lastPointerX = e.clientX;
+    this.lastPointerY = e.clientY;
+    if (dx === 0 && dy === 0) return;
+
+    const world = this.engine.getWorldSize();
+    const boundaryMode = this.engine.getParams().boundaryMode;
+    this.camera = panCameraByPixels(
+      this.camera,
+      dx,
+      dy,
+      this.cssWidth,
+      this.cssHeight,
+      world.width,
+      world.height,
+      boundaryMode
+    );
+  };
+
+  private readonly handlePointerUp = (e: PointerEvent): void => {
+    if (this.panPointerId !== e.pointerId) return;
+    this.panPointerId = null;
+    this.canvas.classList.remove('is-panning');
+    if (
+      typeof this.canvas.hasPointerCapture === 'function' &&
+      this.canvas.hasPointerCapture(e.pointerId)
+    ) {
+      try {
+        this.canvas.releasePointerCapture(e.pointerId);
+      } catch {
+        // Ignore release errors
+      }
+    }
+    this.notifyNow();
+  };
+
+  private readonly handleContextMenu = (e: MouseEvent): void => {
+    e.preventDefault();
+  };
+
+  private readonly handleWheel = (e: WheelEvent): void => {
+    if (this.disposed) return;
+    e.preventDefault();
+    const rect = this.canvas.getBoundingClientRect();
+    const localX = e.clientX - rect.left;
+    const localY = e.clientY - rect.top;
+    const factor = Math.exp(-clamp(e.deltaY, -250, 250) * 0.0014);
+    const world = this.engine.getWorldSize();
+    const boundaryMode = this.engine.getParams().boundaryMode;
+    this.camera = zoomCameraAtPoint(
+      this.camera,
+      factor,
+      localX,
+      localY,
+      this.cssWidth,
+      this.cssHeight,
+      world.width,
+      world.height,
+      boundaryMode
+    );
+    this.notifyNow();
+  };
+
+  private readonly handleDoubleClick = (): void => {
+    if (this.disposed) return;
+    this.resetView();
+  };
+
+  private readonly handleKeyDown = (e: KeyboardEvent): void => {
+    if (this.disposed) return;
+    const target = e.target;
+    if (
+      target instanceof HTMLInputElement ||
+      target instanceof HTMLTextAreaElement ||
+      target instanceof HTMLSelectElement
+    ) {
+      return;
+    }
+    if (e.key === 'r' || e.key === 'R' || e.key === '0') {
+      this.resetView();
+    } else if (e.key === '+' || e.key === '=') {
+      this.zoomBy(1.2);
+    } else if (e.key === '-' || e.key === '_') {
+      this.zoomBy(1 / 1.2);
+    }
+  };
+
   private readonly handleResize = (): void => {
     if (this.disposed) return;
     const { cssWidth, cssHeight, dpr } = this.measureViewport();
-    this.engine.resize(cssWidth, cssHeight);
+    this.cssWidth = cssWidth;
+    this.cssHeight = cssHeight;
     this.renderer.resize(cssWidth, cssHeight, dpr);
   };
 
@@ -199,7 +379,11 @@ export class SimController implements SimControllerApi {
       world.depth,
       this.engine.getSpeciesSlots(),
       this.optics,
-      timeSeconds
+      timeSeconds,
+      this.camera,
+      this.engine.getParams().boundaryMode,
+      this.cssWidth,
+      this.cssHeight
     );
 
     if (now - this.lastHudNotifyMs >= 66) {

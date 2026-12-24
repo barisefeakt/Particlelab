@@ -1,9 +1,16 @@
 export const MAX_PARTICLES = 8000;
 export const MAX_TYPES = 8;
 export const MIN_TYPES = 1;
-export const WORLD_HEIGHT = 1000;
+export const WORLD_WIDTH = 3600;
+export const WORLD_HEIGHT = 2400;
 
 export type BoundaryMode = 'wrap' | 'wall';
+
+export interface CameraState {
+  x: number;
+  y: number;
+  zoom: number;
+}
 
 export interface SimParams {
   numTypes: number;          // integer in [1, 8]
@@ -43,4 +50,6 @@ export interface HudSnapshot {
   typeCounts: number[];      // length numTypes, active count per species
   activePresetId: string | null;
   fps: number;
+  camera: CameraState;
+  worldSize: { width: number; height: number; depth: number };
 }

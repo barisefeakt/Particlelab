@@ -9,7 +9,7 @@ import {
 } from '../../config/palette';
 import { DEFAULT_OPTICS_PARAMS, DEFAULT_SIM_PARAMS, PRESETS } from '../../config/presets';
 import { ParticleEngine } from '../engine';
-import { MAX_PARTICLES, MAX_TYPES, MIN_TYPES, WORLD_HEIGHT } from '../types';
+import { MAX_PARTICLES, MAX_TYPES, MIN_TYPES, WORLD_HEIGHT, WORLD_WIDTH } from '../types';
 
 function computeBruteForceVelocities(
   engine: ParticleEngine,
@@ -117,7 +117,7 @@ describe('Config: Palette & Presets', () => {
   });
 
   it('defines 5 valid curated presets and default params', () => {
-    expect(DEFAULT_SIM_PARAMS.totalParticles).toBe(2200);
+    expect(DEFAULT_SIM_PARAMS.totalParticles).toBe(3000);
     expect(DEFAULT_OPTICS_PARAMS.focalDepth).toBe(0.5);
     expect(PRESETS.map((p) => p.id)).toEqual([
       'symbiosis',
@@ -258,9 +258,13 @@ describe('ParticleEngine: 3D Force Law, Damping & Timestep', () => {
 
 describe('ParticleEngine: Boundaries & Spatial Grid Parity', () => {
   it('handles toroidal X/Y wrap across seams even when W is non-multiple of R_max', () => {
-    // 1280x720 => W = 1777.777..., rMax = 90 => W / rMax = 19.753 (non-integer)
-    const engine = new ParticleEngine(1280, 720);
-    expect(engine.getWorldSize().height).toBe(WORLD_HEIGHT);
+    const defaultEngine = new ParticleEngine();
+    expect(defaultEngine.getWorldSize().width).toBe(WORLD_WIDTH);
+    expect(defaultEngine.getWorldSize().height).toBe(WORLD_HEIGHT);
+
+    // 1777.777... x 1000, rMax = 90 => W / rMax = 19.753 (non-integer)
+    const engine = new ParticleEngine(1777.7777777777776, 1000);
+    expect(engine.getWorldSize().height).toBe(1000);
     engine.updateParams({
       rMax: 90,
       beta: 0.3,
@@ -494,6 +498,7 @@ describe('ParticleEngine: Species Compaction, Scaling & Matrix Edits', () => {
 describe('ParticleEngine: Performance Benchmark', () => {
   it('runs 120 steps at 2,200 particles well within the 16.6ms 60 FPS budget', () => {
     const engine = new ParticleEngine(1280, 720);
+    engine.setTotalParticles(2200);
     expect(engine.getActiveCount()).toBe(2200);
 
     // Warmup JIT

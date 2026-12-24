@@ -213,7 +213,7 @@ describe('Gate 2 Challenger: Extreme & Degenerate Physics Probes', () => {
   });
 
   it('keeps Float32Array positions strictly within [0, W) / [0, W] and [0, D] when hitting non-Float32-exact boundaries', () => {
-    const engine = new ParticleEngine(1280, 720); // W = 1777.7777777777776 (rounds UP in Float32!)
+    const engine = new ParticleEngine(1777.7777777777776, 1000); // W rounds UP in Float32!
     engine.updateParams({ boundaryMode: 'wall', rMax: 73, depthRatio: 3.1 }); // D = 226.3 (rounds UP in Float32!)
     engine.setTotalParticles(1);
     const { width: W, depth: D } = engine.getWorldSize();
@@ -240,10 +240,10 @@ describe('Gate 2 Challenger: Extreme & Degenerate Physics Probes', () => {
 
   it('matches brute-force O(N^2) on narrow aspect ratios when SpatialGrid has nx <= 2 or nx = 1', () => {
     const cases = [
-      { vw: 200, vh: 1000, rMax: 180, mode: 'wrap' as const }, // nx = 2
-      { vw: 200, vh: 1000, rMax: 180, mode: 'wall' as const },
-      { vw: 200, vh: 1000, rMax: 300, mode: 'wrap' as const }, // nx = 1
-      { vw: 200, vh: 1000, rMax: 600, mode: 'wrap' as const }, // nx = 1, ny = 1
+      { vw: 360, vh: 1000, rMax: 180, mode: 'wrap' as const }, // nx = 2
+      { vw: 360, vh: 1000, rMax: 180, mode: 'wall' as const },
+      { vw: 280, vh: 1000, rMax: 300, mode: 'wrap' as const }, // nx = 1
+      { vw: 500, vh: 1000, rMax: 600, mode: 'wrap' as const }, // nx = 1, ny = 1
     ];
 
     for (const cfg of cases) {
@@ -297,14 +297,15 @@ describe('Gate 2 Challenger: Extreme & Degenerate Physics Probes', () => {
     }
   });
 
-  it('maintains wrapped corner-to-corner parity vs brute-force for non-multiple worldWidth (1366x768, rMax=90)', () => {
-    const engine = new ParticleEngine(1366, 768);
+  it('maintains wrapped corner-to-corner parity vs brute-force for non-multiple worldWidth (1778.65x1000, rMax=90)', () => {
+    const nonMultipleW = (1000 * 1366) / 768;
+    const engine = new ParticleEngine(nonMultipleW, 1000);
     engine.updateParams({ boundaryMode: 'wrap', rMax: 90, depthRatio: 3.3 });
     engine.setTotalParticles(240);
     engine.resetPositions();
 
     const { width: W, height: H, depth: D } = engine.getWorldSize();
-    expect(W).toBeCloseTo((1000 * 1366) / 768, 5);
+    expect(W).toBeCloseTo(nonMultipleW, 5);
     expect(W % 90).not.toBeCloseTo(0, 1);
 
     const buffers = engine.getBuffers();
@@ -406,7 +407,8 @@ describe('Gate 2 Challenger: Extreme & Degenerate Physics Probes', () => {
 
     // Extreme viewport resize (0x0) should stay valid
     engine.resize(0, 0);
-    expect(engine.getWorldSize().width).toBe(500);
+    expect(engine.getWorldSize().width).toBe(200);
+    expect(engine.getWorldSize().height).toBe(200);
     engine.step(0.016);
   });
 
