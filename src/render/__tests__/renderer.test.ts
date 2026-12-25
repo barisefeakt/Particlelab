@@ -3,6 +3,8 @@ import bgVertSrc from '../shaders/bg.vert.glsl?raw';
 import bgFragSrc from '../shaders/bg.frag.glsl?raw';
 import speckVertSrc from '../shaders/speck.vert.glsl?raw';
 import speckFragSrc from '../shaders/speck.frag.glsl?raw';
+import bondVertSrc from '../shaders/bond.vert.glsl?raw';
+import bondFragSrc from '../shaders/bond.frag.glsl?raw';
 import cellVertSrc from '../shaders/cell.vert.glsl?raw';
 import cellFragSrc from '../shaders/cell.frag.glsl?raw';
 import { computeDepthMetrics, sortParticlesByZ } from '../renderer';
@@ -12,7 +14,8 @@ const DEFAULT_OPTICS: OpticsParams = {
   focalDepth: 0.5,
   foregroundTransparency: 1.0,
   depthBlurIntensity: 1.0,
-  cellRadius: 13.5,
+  cellRadius: 6.5,
+  showBonds: true,
 };
 
 describe('sortParticlesByZ', () => {
@@ -164,6 +167,8 @@ describe('GLSL shader source contracts', () => {
     ['bg.frag.glsl', bgFragSrc],
     ['speck.vert.glsl', speckVertSrc],
     ['speck.frag.glsl', speckFragSrc],
+    ['bond.vert.glsl', bondVertSrc],
+    ['bond.frag.glsl', bondFragSrc],
     ['cell.vert.glsl', cellVertSrc],
     ['cell.frag.glsl', cellFragSrc],
   ] as const;
@@ -185,25 +190,37 @@ describe('GLSL shader source contracts', () => {
     expect(bgFragSrc).toContain('uCamPos');
     expect(bgFragSrc).toContain('uViewSize');
     expect(bgFragSrc).toContain('uIsWrap');
+    expect(bgFragSrc).toContain('uBiomesEnabled');
+    expect(bgFragSrc).toContain('uBiomeZones');
 
     expect(speckFragSrc).toContain('uSpeckColor * alpha');
     expect(speckVertSrc).toContain('uCamPos');
     expect(speckVertSrc).toContain('uViewSize');
 
     expect(cellVertSrc).toContain('0.45 + 1.40 * pow(max(z, 1e-6), 1.15)');
-    expect(cellVertSrc).toContain('2.05');
+    expect(cellVertSrc).toContain('1.65');
+    expect(cellVertSrc).toContain('aHighlight');
     expect(cellVertSrc).toContain('uCamPos');
     expect(cellVertSrc).toContain('uViewSize');
     expect(cellVertSrc).toContain('uIsWrap');
     expect(cellVertSrc).toContain('uMinDotRadius');
 
+    expect(bondVertSrc).toContain('uCamPos');
+    expect(bondVertSrc).toContain('uViewSize');
+    expect(bondFragSrc).toContain('uFocalDepth');
+
+    // Outer glow halo & bio-mode dimming removed; 3D DoF optics & grab highlight present
+    expect(cellFragSrc).not.toContain('glowFalloff');
+    expect(cellFragSrc).not.toContain('glowA');
+    expect(cellFragSrc).not.toContain('idleFade');
+    expect(cellFragSrc).not.toContain('totalFog');
+    expect(cellFragSrc).toContain('vHighlight');
     expect(cellFragSrc).toContain('quadMask');
-    expect(cellFragSrc).toContain('1.0 - smoothstep(1.65, 2.05, distRaw)');
+    expect(cellFragSrc).toContain('1.0 - smoothstep(1.30, 1.65, distRaw)');
     expect(cellFragSrc).toContain('dotCov');
     expect(cellFragSrc).toContain('alphaShell');
     expect(cellFragSrc).toContain('dofBlur');
     expect(cellFragSrc).toContain('edgeSoft');
-    expect(cellFragSrc).toContain('outRgb * quadMask');
-    expect(cellFragSrc).toContain('outA * quadMask');
+    expect(cellFragSrc).toContain('finalDotCol * dotA');
   });
 });

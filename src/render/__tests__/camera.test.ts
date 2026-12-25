@@ -8,6 +8,7 @@ import {
   getViewSize,
   normalizeCameraPosition,
   panCameraByPixels,
+  screenToWorld,
   zoomCameraAtPoint,
 } from '../camera';
 
@@ -115,6 +116,7 @@ describe('Camera math', () => {
     expect(tooClose.zoom).toBe(MAX_ZOOM);
     const tooFar = zoomCameraAtPoint(start, 0.001, localX, localY, cssW, cssH, worldW, worldH, 'wrap');
     expect(tooFar.zoom).toBe(MIN_ZOOM);
+    expect(MIN_ZOOM).toBeCloseTo(0.16, 5);
   });
 
   it('normalizes camera position according to boundary mode', () => {
@@ -126,5 +128,24 @@ describe('Camera math', () => {
       x: 0,
       y: 2400,
     });
+  });
+
+  it('converts screen coordinates accurately to world space', () => {
+    const cam = { x: 3000, y: 2000, zoom: 1.0 };
+    const center = screenToWorld(cam, 640, 360, 1280, 720, 6000, 4000, 'wall');
+    expect(center.x).toBeCloseTo(3000, 5);
+    expect(center.y).toBeCloseTo(2000, 5);
+
+    const view = getViewSize(1.0, 1280, 720);
+    const topLeft = screenToWorld(cam, 0, 0, 1280, 720, 6000, 4000, 'wall');
+    expect(topLeft.x).toBeCloseTo(3000 - view.viewWidth * 0.5, 4);
+    expect(topLeft.y).toBeCloseTo(2000 + view.viewHeight * 0.5, 4);
+
+    // Wrap mode wraps out-of-bounds world picks into [0, W) x [0, H)
+    const wrapped = screenToWorld({ x: 50, y: 3950, zoom: 1.0 }, 0, 0, 1280, 720, 6000, 4000, 'wrap');
+    expect(wrapped.x).toBeGreaterThanOrEqual(0);
+    expect(wrapped.x).toBeLessThan(6000);
+    expect(wrapped.y).toBeGreaterThanOrEqual(0);
+    expect(wrapped.y).toBeLessThan(4000);
   });
 });

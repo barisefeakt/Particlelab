@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { SPECIES_PALETTE } from '../config/palette';
+import { getRoleName, ROLE_DESCRIPTIONS } from '../sim/organisms';
 import { MAX_PARTICLES, MAX_TYPES, MIN_TYPES } from '../sim/types';
 
 export interface SpeciesBarProps {
@@ -7,6 +8,7 @@ export interface SpeciesBarProps {
   totalParticles: number;
   speciesSlots: number[];
   typeCounts: number[];
+  bioEnabled: boolean;
   onAddSpecies: () => void;
   onRemoveSpecies: (typeIdx: number) => void;
   onSetTypeCount: (typeIdx: number, count: number) => void;
@@ -18,6 +20,7 @@ export const SpeciesBar: React.FC<SpeciesBarProps> = ({
   totalParticles,
   speciesSlots,
   typeCounts,
+  bioEnabled,
   onAddSpecies,
   onRemoveSpecies,
   onSetTypeCount,
@@ -56,10 +59,13 @@ export const SpeciesBar: React.FC<SpeciesBarProps> = ({
     onRemoveSpecies(target);
   };
 
+  const selectedLabel = bioEnabled ? getRoleName(selectedSlot) : selectedSpecies.name;
+  const selectedDesc = bioEnabled ? ROLE_DESCRIPTIONS[selectedSlot] : null;
+
   return (
     <section className="hud-section" aria-label="Species Management">
       <div className="section-header">
-        <h2 className="section-title">Species</h2>
+        <h2 className="section-title">{bioEnabled ? 'Particle Roles' : 'Species'}</h2>
         <span className="section-meta">
           {numTypes} / {MAX_TYPES}
         </span>
@@ -69,6 +75,8 @@ export const SpeciesBar: React.FC<SpeciesBarProps> = ({
         {Array.from({ length: numTypes }, (_, t) => {
           const slot = speciesSlots[t] ?? 0;
           const entry = SPECIES_PALETTE[slot] ?? SPECIES_PALETTE[0];
+          const label = bioEnabled ? getRoleName(slot) : entry.name;
+          const desc = bioEnabled ? ROLE_DESCRIPTIONS[slot] : entry.name;
           const count = typeCounts[t] ?? 0;
           const isSelected = t === safeSelected;
           return (
@@ -79,7 +87,7 @@ export const SpeciesBar: React.FC<SpeciesBarProps> = ({
               aria-selected={isSelected}
               className={`species-chip${isSelected ? ' is-selected' : ''}`}
               onClick={() => setSelectedType(t)}
-              title={`${entry.name} (${count} particles)`}
+              title={`${label} — ${desc} (${count} pts)`}
             >
               <span
                 className="swatch-dot"
@@ -88,7 +96,7 @@ export const SpeciesBar: React.FC<SpeciesBarProps> = ({
                   borderColor: 'rgba(255, 255, 255, 0.45)',
                 }}
               />
-              <span className="species-chip-name">{entry.name}</span>
+              <span className="species-chip-name">{label}</span>
               <span className="species-chip-count">{count}</span>
             </button>
           );
@@ -138,10 +146,12 @@ export const SpeciesBar: React.FC<SpeciesBarProps> = ({
                 borderColor: 'rgba(255, 255, 255, 0.45)',
               }}
             />
-            <span>{selectedSpecies.name}</span>
+            <span>{selectedLabel}</span>
           </span>
           <span className="slider-value">{selectedCount} pts</span>
         </div>
+
+        {selectedDesc && <p className="preset-desc">{selectedDesc}</p>}
 
         <input
           type="range"

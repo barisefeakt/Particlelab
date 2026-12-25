@@ -117,13 +117,22 @@ describe('Config: Palette & Presets', () => {
   });
 
   it('defines 5 valid curated presets and default params', () => {
-    expect(DEFAULT_SIM_PARAMS.totalParticles).toBe(3000);
+    expect(DEFAULT_SIM_PARAMS.totalParticles).toBe(3600);
+    expect(DEFAULT_SIM_PARAMS.boundaryMode).toBe('wall');
+    expect(DEFAULT_SIM_PARAMS.forceStrength).toBe(900);
+    expect(DEFAULT_SIM_PARAMS.viscosity).toBeCloseTo(0.38, 5);
+    expect(DEFAULT_SIM_PARAMS.rMax).toBe(140);
+    expect(DEFAULT_SIM_PARAMS.depthRatio).toBeCloseTo(1.8, 5);
+    expect(DEFAULT_SIM_PARAMS.bioEnabled).toBe(true);
+    expect(DEFAULT_SIM_PARAMS.biomesEnabled).toBe(true);
+    expect(DEFAULT_SIM_PARAMS.currentStrength).toBeCloseTo(1.0, 5);
     expect(DEFAULT_OPTICS_PARAMS.focalDepth).toBe(0.5);
+    expect(DEFAULT_OPTICS_PARAMS.showBonds).toBe(true);
     expect(PRESETS.map((p) => p.id)).toEqual([
-      'symbiosis',
+      'ecosystem',
       'predator-prey',
-      'cellular-chains',
-      'mitosis-clusters',
+      'coral-reef',
+      'symbiosis',
       'micro-swarm',
     ]);
     for (const preset of PRESETS) {
@@ -144,12 +153,14 @@ describe('Config: Palette & Presets', () => {
 describe('ParticleEngine: 3D Force Law, Damping & Timestep', () => {
   it('applies core repulsion for 0 < d < beta, peak attraction/repulsion for beta <= d < 1, and zero for d >= 1', () => {
     const engine = new ParticleEngine(1280, 720);
+    engine.loadPreset('symbiosis');
     engine.updateParams({
       rMax: 100,
       beta: 0.3,
       forceStrength: 500,
       viscosity: 0.5,
       boundaryMode: 'wall',
+      bioEnabled: false,
     });
     engine.setTotalParticles(2);
 
@@ -229,7 +240,7 @@ describe('ParticleEngine: 3D Force Law, Damping & Timestep', () => {
 
   it('applies exponential viscous damping and clamps dt <= 0.033', () => {
     const engine = new ParticleEngine(1280, 720);
-    engine.updateParams({ forceStrength: 0, viscosity: 0.55 });
+    engine.updateParams({ forceStrength: 0, viscosity: 0.55, biomesEnabled: false, bioEnabled: false });
     engine.setTotalParticles(1);
     const { depth: D } = engine.getWorldSize();
     const buffers = engine.getBuffers();
@@ -261,15 +272,19 @@ describe('ParticleEngine: Boundaries & Spatial Grid Parity', () => {
     const defaultEngine = new ParticleEngine();
     expect(defaultEngine.getWorldSize().width).toBe(WORLD_WIDTH);
     expect(defaultEngine.getWorldSize().height).toBe(WORLD_HEIGHT);
+    expect(WORLD_WIDTH).toBe(6000);
+    expect(WORLD_HEIGHT).toBe(4000);
 
     // 1777.777... x 1000, rMax = 90 => W / rMax = 19.753 (non-integer)
     const engine = new ParticleEngine(1777.7777777777776, 1000);
+    engine.loadPreset('symbiosis');
     expect(engine.getWorldSize().height).toBe(1000);
     engine.updateParams({
       rMax: 90,
       beta: 0.3,
       forceStrength: 420,
       boundaryMode: 'wrap',
+      bioEnabled: false,
     });
     engine.setTotalParticles(2);
     const { width: W, height: H, depth: D } = engine.getWorldSize();
@@ -342,6 +357,8 @@ describe('ParticleEngine: Boundaries & Spatial Grid Parity', () => {
 
   it('rescales posZ proportionally when rMax or depthRatio changes', () => {
     const engine = new ParticleEngine(1280, 720);
+    engine.loadPreset('symbiosis');
+    engine.updateParams({ rMax: 90, bioEnabled: false });
     engine.setTotalParticles(10);
     const { depth: oldD } = engine.getWorldSize();
     const buffers = engine.getBuffers();
@@ -356,7 +373,8 @@ describe('ParticleEngine: Boundaries & Spatial Grid Parity', () => {
   it('matches brute-force O(N^2) accelerations within 1e-4 in both wrap and wall modes', () => {
     for (const mode of ['wrap', 'wall'] as const) {
       const engine = new ParticleEngine(1280, 720);
-      engine.updateParams({ boundaryMode: mode, rMax: 90 });
+      engine.loadPreset('symbiosis');
+      engine.updateParams({ boundaryMode: mode, rMax: 90, bioEnabled: false });
       engine.setTotalParticles(250);
       engine.resetPositions();
 
@@ -382,15 +400,15 @@ describe('ParticleEngine: Boundaries & Spatial Grid Parity', () => {
 describe('ParticleEngine: Species Compaction, Scaling & Matrix Edits', () => {
   it('supports adding species up to 8 and removing species down to 1 with clean compaction', () => {
     const engine = new ParticleEngine(1280, 720);
-    engine.loadPreset('cellular-chains'); // 4 species
+    engine.loadPreset('symbiosis'); // 5 species
     engine.setTotalParticles(200);
 
-    // Add 4 more species up to MAX_TYPES = 8
-    for (let k = 0; k < 4; k++) {
+    // Add 3 more species up to MAX_TYPES = 8
+    for (let k = 0; k < 3; k++) {
       engine.addSpecies(40);
     }
     expect(engine.getParams().numTypes).toBe(MAX_TYPES);
-    expect(engine.getActiveCount()).toBe(360);
+    expect(engine.getActiveCount()).toBe(320);
 
     // Adding past 8 is a no-op
     engine.addSpecies(40);
@@ -439,21 +457,21 @@ describe('ParticleEngine: Species Compaction, Scaling & Matrix Edits', () => {
 
   it('scales totalParticles proportionally without wiping out newly added species', () => {
     const engine = new ParticleEngine(1280, 720);
-    engine.loadPreset('cellular-chains'); // 4 species
-    engine.setTotalParticles(400); // 100 each
-    engine.addSpecies(100); // 5th species at tail with 100 particles => 500 total
+    engine.loadPreset('symbiosis'); // 5 species
+    engine.setTotalParticles(500); // 100 each
+    engine.addSpecies(100); // 6th species at tail with 100 particles => 600 total
 
-    // Scale down to 250 -> each of the 5 species should scale proportionally to 50
-    engine.setTotalParticles(250);
+    // Scale down to 300 -> each of the 6 species should scale proportionally to 50
+    engine.setTotalParticles(300);
     const snapDown = engine.getSnapshot(DEFAULT_OPTICS_PARAMS, 60);
-    expect(engine.getActiveCount()).toBe(250);
-    expect(snapDown.typeCounts).toEqual([50, 50, 50, 50, 50]);
+    expect(engine.getActiveCount()).toBe(300);
+    expect(snapDown.typeCounts).toEqual([50, 50, 50, 50, 50, 50]);
 
-    // Scale up to 500 -> each species scales back to 100
-    engine.setTotalParticles(500);
+    // Scale up to 600 -> each species scales back to 100
+    engine.setTotalParticles(600);
     const snapUp = engine.getSnapshot(DEFAULT_OPTICS_PARAMS, 60);
-    expect(engine.getActiveCount()).toBe(500);
-    expect(snapUp.typeCounts).toEqual([100, 100, 100, 100, 100]);
+    expect(engine.getActiveCount()).toBe(600);
+    expect(snapUp.typeCounts).toEqual([100, 100, 100, 100, 100, 100]);
   });
 
   it('applies matrix edits immediately and supports symmetrize/zero/randomize/loadPreset', () => {
@@ -485,13 +503,40 @@ describe('ParticleEngine: Species Compaction, Scaling & Matrix Edits', () => {
 
   it('enforces MAX_PARTICLES cap gracefully when adding species at capacity', () => {
     const engine = new ParticleEngine(1280, 720);
-    engine.loadPreset('cellular-chains'); // 4 species
+    engine.loadPreset('symbiosis'); // 5 species
     engine.setTotalParticles(MAX_PARTICLES);
     expect(engine.getActiveCount()).toBe(MAX_PARTICLES);
 
     engine.addSpecies(100);
-    expect(engine.getParams().numTypes).toBe(5);
+    expect(engine.getParams().numTypes).toBe(6);
     expect(engine.getActiveCount()).toBe(MAX_PARTICLES);
+  });
+
+  it('resets physics params back to active preset defaults without disturbing live organisms', () => {
+    const engine = new ParticleEngine(6000, 4000);
+    engine.loadPreset('ecosystem');
+    const orgsBefore = engine.getOrganismCount();
+    const countBefore = engine.getActiveCount();
+
+    engine.updateParams({
+      forceStrength: 2100,
+      rMax: 60,
+      beta: 0.42,
+      viscosity: 0.88,
+      depthRatio: 3.4,
+      boundaryMode: 'wrap',
+    });
+
+    engine.resetPhysicsParams();
+    const p = engine.getParams();
+    expect(p.forceStrength).toBe(900);
+    expect(p.rMax).toBe(140);
+    expect(p.beta).toBeCloseTo(0.24, 5);
+    expect(p.viscosity).toBeCloseTo(0.38, 5);
+    expect(p.depthRatio).toBeCloseTo(1.8, 5);
+    expect(p.boundaryMode).toBe('wall');
+    expect(engine.getOrganismCount()).toBe(orgsBefore);
+    expect(engine.getActiveCount()).toBe(countBefore);
   });
 });
 

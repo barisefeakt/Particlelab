@@ -31,7 +31,7 @@ function clampMatrixVal(v: number): number {
 function getCellBackground(value: number): string {
   const mag = Math.min(1, Math.abs(value));
   if (mag < 0.005) {
-    return '#1B1835';
+    return '#1D2632';
   }
   const alpha = (0.14 + mag * 0.62).toFixed(3);
   if (value > 0) {

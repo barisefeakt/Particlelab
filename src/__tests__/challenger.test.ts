@@ -248,7 +248,8 @@ describe('Gate 2 Challenger: Extreme & Degenerate Physics Probes', () => {
 
     for (const cfg of cases) {
       const engine = new ParticleEngine(cfg.vw, cfg.vh);
-      engine.updateParams({ boundaryMode: cfg.mode, rMax: cfg.rMax });
+      engine.loadPreset('symbiosis');
+      engine.updateParams({ boundaryMode: cfg.mode, rMax: cfg.rMax, bioEnabled: false });
       engine.setTotalParticles(180);
       engine.resetPositions();
 
@@ -300,7 +301,8 @@ describe('Gate 2 Challenger: Extreme & Degenerate Physics Probes', () => {
   it('maintains wrapped corner-to-corner parity vs brute-force for non-multiple worldWidth (1778.65x1000, rMax=90)', () => {
     const nonMultipleW = (1000 * 1366) / 768;
     const engine = new ParticleEngine(nonMultipleW, 1000);
-    engine.updateParams({ boundaryMode: 'wrap', rMax: 90, depthRatio: 3.3 });
+    engine.loadPreset('symbiosis');
+    engine.updateParams({ boundaryMode: 'wrap', rMax: 90, depthRatio: 3.3, bioEnabled: false });
     engine.setTotalParticles(240);
     engine.resetPositions();
 
@@ -358,7 +360,7 @@ describe('Gate 2 Challenger: Extreme & Degenerate Physics Probes', () => {
     engine.removeSpecies(0);
     // Remove middle type 2 -> (4,6) shifts to (3,5)
     engine.removeSpecies(2);
-    let snap = engine.getSnapshot({ focalDepth: 0.5, foregroundTransparency: 1, depthBlurIntensity: 1, cellRadius: 13.5 }, 60);
+    let snap = engine.getSnapshot({ focalDepth: 0.5, foregroundTransparency: 1, depthBlurIntensity: 1, cellRadius: 6.5, showBonds: true }, 60);
     expect(snap.params.numTypes).toBe(6);
     expect(snap.matrix[3][5]).toBeCloseTo(-0.63, 5);
     expect(snap.matrix[5][3]).toBeCloseTo(0.44, 5);
@@ -368,7 +370,7 @@ describe('Gate 2 Challenger: Extreme & Degenerate Physics Probes', () => {
     engine.setTypeCount(0, 0);
     engine.setTypeCount(3, 0);
     engine.setTotalParticles(300);
-    snap = engine.getSnapshot({ focalDepth: 0.5, foregroundTransparency: 1, depthBlurIntensity: 1, cellRadius: 13.5 }, 60);
+    snap = engine.getSnapshot({ focalDepth: 0.5, foregroundTransparency: 1, depthBlurIntensity: 1, cellRadius: 6.5, showBonds: true }, 60);
     expect(snap.typeCounts[0]).toBe(0);
     expect(snap.typeCounts[3]).toBe(0);
     expect(snap.typeCounts.reduce((a, b) => a + b, 0)).toBe(300);
@@ -392,7 +394,7 @@ describe('Gate 2 Challenger: Extreme & Degenerate Physics Probes', () => {
     engine.step(0.016);
 
     const finalSnap = engine.getSnapshot(
-      { focalDepth: 0.5, foregroundTransparency: 1, depthBlurIntensity: 1, cellRadius: 13.5 },
+      { focalDepth: 0.5, foregroundTransparency: 1, depthBlurIntensity: 1, cellRadius: 6.5, showBonds: true },
       60
     );
     const buffers = engine.getBuffers();
@@ -473,7 +475,8 @@ describe('Gate 2 Challenger: Extreme & Degenerate Physics Probes', () => {
 
   it('grows SpatialGrid cellHead cleanly beyond INITIAL_CELL_CAPACITY (32768) without out-of-bounds corruption', () => {
     const engine = new ParticleEngine(4000, 1000);
-    engine.updateParams({ rMax: 15, boundaryMode: 'wrap' });
+    engine.loadPreset('symbiosis');
+    engine.updateParams({ rMax: 15, boundaryMode: 'wrap', bioEnabled: false });
     engine.setTotalParticles(300);
     engine.resetPositions();
 
@@ -500,7 +503,8 @@ describe('Gate 2 Challenger: Shader Math & GLSL ES 3.00 Safety Probes', () => {
       focalDepth: 0.5,
       foregroundTransparency: 1.0,
       depthBlurIntensity: 1.0,
-      cellRadius: 13.5,
+      cellRadius: 6.5,
+      showBonds: true,
     };
 
     const samples = Array.from({ length: 101 }, (_, i) =>

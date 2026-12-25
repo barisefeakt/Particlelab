@@ -100,25 +100,27 @@ describe('Gate 1 Black-Box Acceptance Suite', () => {
 
   it('steps all 5 presets cleanly for 60 frames with finite state and Z strictly in [0, D]', () => {
     const expectedPresetNames = [
-      'Symbiosis',
-      'Predator-Prey',
-      'Cellular Chains',
-      'Mitosis Clusters',
-      'Micro-Swarm',
+      'Living Ecosystem',
+      'Hunters & Grazers',
+      'Armored Reef',
+      'Symbiosis (Physics)',
+      'Micro-Swarm (Physics)',
     ];
     expect(PRESETS.map((p) => p.name)).toEqual(expectedPresetNames);
 
     for (const preset of PRESETS) {
-      const engine = new ParticleEngine(1280, 720);
+      const engine = new ParticleEngine(3600, 2400);
       engine.loadPreset(preset.id);
-      engine.setTotalParticles(600);
+      if (!preset.bioEnabled) {
+        engine.setTotalParticles(600);
+      }
 
       for (let frame = 0; frame < 60; frame++) {
         engine.step(1 / 60);
       }
 
       const activeCount = engine.getActiveCount();
-      expect(activeCount).toBe(600);
+      expect(activeCount).toBeGreaterThan(100);
       const { width: W, height: H, depth: D } = engine.getWorldSize();
       const buffers = engine.getBuffers();
       const numTypes = engine.getParams().numTypes;
@@ -149,12 +151,14 @@ describe('Gate 1 Black-Box Acceptance Suite', () => {
     const engineB = new ParticleEngine(1280, 720);
 
     for (const eng of [engineA, engineB]) {
+      eng.loadPreset('symbiosis');
       eng.updateParams({
         rMax: 100,
         beta: 0.3,
         forceStrength: 500,
         viscosity: 0.5,
         boundaryMode: 'wall',
+        bioEnabled: false,
       });
       eng.setTotalParticles(2);
       const { depth: D } = eng.getWorldSize();
@@ -195,7 +199,7 @@ describe('Gate 1 Black-Box Acceptance Suite', () => {
 
   it('preserves speciesSlots, valid type bounds, and totalParticles === activeCount across + (up to 8) and - (down to 1, middle & 0)', () => {
     const engine = new ParticleEngine(1280, 720);
-    engine.loadPreset('cellular-chains'); // 4 species -> slots [0, 1, 2, 3]
+    engine.loadPreset('symbiosis'); // 5 species -> slots [0, 1, 2, 3, 4]
     engine.setTotalParticles(400);
 
     while (engine.getParams().numTypes < MAX_TYPES) {
@@ -203,7 +207,7 @@ describe('Gate 1 Black-Box Acceptance Suite', () => {
     }
     expect(engine.getParams().numTypes).toBe(MAX_TYPES);
     expect(engine.getParams().totalParticles).toBe(engine.getActiveCount());
-    expect(engine.getActiveCount()).toBe(600);
+    expect(engine.getActiveCount()).toBe(550);
 
     // Attempt + past 8 is a no-op
     engine.addSpecies(50);

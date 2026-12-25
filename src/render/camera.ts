@@ -1,7 +1,7 @@
 import type { BoundaryMode, CameraState } from '../sim/types';
 
 export const BASE_VIEW_HEIGHT = 1000;
-export const MIN_ZOOM = 0.25;
+export const MIN_ZOOM = 0.16;
 export const MAX_ZOOM = 4.5;
 export const DEFAULT_ZOOM = 1.0;
 
@@ -120,4 +120,30 @@ export function zoomCameraAtPoint(
     boundaryMode
   );
   return { x: pos.x, y: pos.y, zoom: newZoom };
+}
+
+export function screenToWorld(
+  camera: CameraState,
+  localX: number,
+  localY: number,
+  cssWidth: number,
+  cssHeight: number,
+  worldWidth: number,
+  worldHeight: number,
+  boundaryMode: BoundaryMode
+): { x: number; y: number } {
+  const safeCssW = Math.max(1, cssWidth);
+  const safeCssH = Math.max(1, cssHeight);
+  const { viewWidth, viewHeight } = getViewSize(camera.zoom, safeCssW, safeCssH);
+  const ndcX = (localX / safeCssW) * 2 - 1;
+  const ndcY = 1 - (localY / safeCssH) * 2;
+  const wx = camera.x + ndcX * viewWidth * 0.5;
+  const wy = camera.y + ndcY * viewHeight * 0.5;
+  if (boundaryMode === 'wrap') {
+    return {
+      x: wrapCoord(wx, worldWidth),
+      y: wrapCoord(wy, worldHeight),
+    };
+  }
+  return { x: wx, y: wy };
 }
