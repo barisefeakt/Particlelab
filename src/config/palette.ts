@@ -128,3 +128,87 @@ export const SPECIES_NUCLEUS_RGB = new Float32Array(
 export const SPECIES_ORGANELLE_RGB = new Float32Array(
   SPECIES_PALETTE.flatMap((s) => s.organelleRgb)
 );
+
+export interface RoleColorEntry {
+  id: number;
+  name: string;
+  hex: string;
+  rgb: [number, number, number];
+}
+
+const RAW_ROLE_COLORS: readonly { id: number; name: string; hex: string }[] = [
+  { id: 0, name: 'Muscle', hex: '#FF9F1C' },
+  { id: 1, name: 'Mouth', hex: '#FF4D94' },
+  { id: 2, name: 'Membrane', hex: '#38E8FF' },
+  { id: 3, name: 'Sensor', hex: '#80ED99' },
+  { id: 4, name: 'Core', hex: '#C77DFF' },
+  { id: 5, name: 'Nutrient', hex: '#FFE66D' },
+  { id: 6, name: 'Armor', hex: '#FF5C8A' },
+  { id: 7, name: 'Chloroplast', hex: '#64DFDF' },
+  { id: 8, name: 'Chemosynth', hex: '#FF7A45' },
+  { id: 9, name: 'Hypha', hex: '#D8B4FE' },
+  { id: 10, name: 'Toxin', hex: '#22D3EE' },
+  { id: 11, name: 'Root', hex: '#D9A066' },
+  { id: 12, name: 'Link', hex: '#E2E8F0' },
+];
+
+export const ROLE_PALETTE: readonly RoleColorEntry[] = RAW_ROLE_COLORS.map((entry) => ({
+  ...entry,
+  rgb: hexToRgb01(entry.hex),
+}));
+
+export const ROLE_COLORS_RGB = new Float32Array(ROLE_PALETTE.flatMap((r) => r.rgb));
+
+// Race-tinted building-material colors (exact same hue per race, brighter shade for Core)
+// Indices 13..16 = Race Membrane (Plant, Archaea, Fungi, Bacteria)
+export const RACE_MEMBRANE_HEX: readonly string[] = [
+  '#22C55E', // Plant: Emerald Green
+  '#F97316', // Archaea: Volcanic Orange
+  '#C084FC', // Fungi: Royal Violet
+  '#38BDF8', // Bacteria: Electric Sky-Cyan
+];
+
+export const RACE_MEMBRANE_RGB = new Float32Array(
+  RACE_MEMBRANE_HEX.flatMap((h) => hexToRgb01(h))
+);
+
+// Indices 17..20 = Race Core (Plant, Archaea, Fungi, Bacteria)
+export const RACE_CORE_HEX: readonly string[] = [
+  '#86EFAC', // Plant Core
+  '#FDBA74', // Archaea Core
+  '#E9D5FF', // Fungi Core
+  '#BAE6FD', // Bacteria Core
+];
+
+export const DOT_PALETTE_HEX: readonly string[] = [
+  ...ROLE_PALETTE.map((r) => r.hex),
+  ...RACE_MEMBRANE_HEX,
+  ...RACE_CORE_HEX,
+];
+
+export const DOT_PALETTE_RGB = new Float32Array(
+  DOT_PALETTE_HEX.flatMap((hex) => hexToRgb01(hex))
+);
+
+/**
+ * Resolves the dot color index into DOT_PALETTE_HEX / DOT_PALETTE_RGB (0..20).
+ * In Ecosystem mode (useRoles=true), living organism building materials
+ * (Membrane & Core) are tinted to the organism's race hue while functional
+ * and foreign-exclusive roles retain their distinct role colors.
+ */
+export function resolveDotColorIndex(
+  role: number,
+  race: number,
+  organismId: number,
+  useRoles: boolean,
+  typeSlot: number
+): number {
+  if (!useRoles) {
+    return typeSlot < 0 ? 0 : typeSlot > 12 ? 12 : typeSlot;
+  }
+  if (organismId > 0 && race >= 0 && race < 4) {
+    if (role === 2) return 13 + race; // ROLE_MEMBRANE
+    if (role === 4) return 17 + race; // ROLE_CORE
+  }
+  return role < 0 ? 0 : role > 12 ? 12 : role;
+}

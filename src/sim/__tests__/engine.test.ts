@@ -117,7 +117,14 @@ describe('Config: Palette & Presets', () => {
   });
 
   it('defines 5 valid curated presets and default params', () => {
-    expect(DEFAULT_SIM_PARAMS.totalParticles).toBe(3600);
+    expect(DEFAULT_SIM_PARAMS.totalParticles).toBe(5000);
+    expect(DEFAULT_SIM_PARAMS.obstaclesEnabled).toBe(true);
+    expect(DEFAULT_SIM_PARAMS.mutationRate).toBeCloseTo(0.35, 5);
+    expect(DEFAULT_SIM_PARAMS.temperature).toBe(25);
+    expect(DEFAULT_SIM_PARAMS.lightExposure).toBeCloseTo(1.0, 5);
+    expect(DEFAULT_SIM_PARAMS.nutrientRichness).toBeCloseTo(1.0, 5);
+    expect(DEFAULT_SIM_PARAMS.toxicity).toBeCloseTo(0.0, 5);
+    expect(DEFAULT_SIM_PARAMS.simSpeed).toBeCloseTo(1.0, 5);
     expect(DEFAULT_SIM_PARAMS.boundaryMode).toBe('wall');
     expect(DEFAULT_SIM_PARAMS.forceStrength).toBe(900);
     expect(DEFAULT_SIM_PARAMS.viscosity).toBeCloseTo(0.38, 5);
@@ -272,8 +279,8 @@ describe('ParticleEngine: Boundaries & Spatial Grid Parity', () => {
     const defaultEngine = new ParticleEngine();
     expect(defaultEngine.getWorldSize().width).toBe(WORLD_WIDTH);
     expect(defaultEngine.getWorldSize().height).toBe(WORLD_HEIGHT);
-    expect(WORLD_WIDTH).toBe(6000);
-    expect(WORLD_HEIGHT).toBe(4000);
+    expect(WORLD_WIDTH).toBe(13500);
+    expect(WORLD_HEIGHT).toBe(9000);
 
     // 1777.777... x 1000, rMax = 90 => W / rMax = 19.753 (non-integer)
     const engine = new ParticleEngine(1777.7777777777776, 1000);
@@ -525,6 +532,7 @@ describe('ParticleEngine: Species Compaction, Scaling & Matrix Edits', () => {
       viscosity: 0.88,
       depthRatio: 3.4,
       boundaryMode: 'wrap',
+      simSpeed: 4.0,
     });
 
     engine.resetPhysicsParams();
@@ -535,6 +543,7 @@ describe('ParticleEngine: Species Compaction, Scaling & Matrix Edits', () => {
     expect(p.viscosity).toBeCloseTo(0.38, 5);
     expect(p.depthRatio).toBeCloseTo(1.8, 5);
     expect(p.boundaryMode).toBe('wall');
+    expect(p.simSpeed).toBeCloseTo(1.0, 5);
     expect(engine.getOrganismCount()).toBe(orgsBefore);
     expect(engine.getActiveCount()).toBe(countBefore);
   });

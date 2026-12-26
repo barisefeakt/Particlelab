@@ -2,6 +2,10 @@ import bgVertSrc from './shaders/bg.vert.glsl?raw';
 import bgFragSrc from './shaders/bg.frag.glsl?raw';
 import speckVertSrc from './shaders/speck.vert.glsl?raw';
 import speckFragSrc from './shaders/speck.frag.glsl?raw';
+import hullVertSrc from './shaders/hull.vert.glsl?raw';
+import hullFragSrc from './shaders/hull.frag.glsl?raw';
+import biteVertSrc from './shaders/bite.vert.glsl?raw';
+import biteFragSrc from './shaders/bite.frag.glsl?raw';
 import bondVertSrc from './shaders/bond.vert.glsl?raw';
 import bondFragSrc from './shaders/bond.frag.glsl?raw';
 import cellVertSrc from './shaders/cell.vert.glsl?raw';
@@ -11,13 +15,18 @@ import {
   BG_BASE_RGB,
   BG_CENTER_GLOW_RGB,
   BG_VIGNETTE_RGB,
-  SPECIES_MEMBRANE_RGB,
+  DOT_PALETTE_RGB,
+  RACE_MEMBRANE_RGB,
+  resolveDotColorIndex,
 } from '../config/palette';
 import { BIOME_ZONE_DATA } from '../sim/biomes';
+import { TERRAIN_SEG_A_DATA, TERRAIN_SEG_R_DATA } from '../sim/terrain';
 import {
+  BITE_BURST_FLOATS,
   type BondBuffers,
   type BoundaryMode,
   type CameraState,
+  MAX_BITE_BURSTS,
   MAX_BONDS,
   MAX_PARTICLES,
   type OpticsParams,
@@ -28,6 +37,86 @@ import { getViewSize } from './camera';
 const AMBIENT_SPECK_COUNT = 90;
 const INSTANCE_FLOATS = 5;
 const BOND_VERTEX_FLOATS = 6; // x, y, z, r, g, b
+const HULL_TABLE_SIZE = 2048;
+const HULL_TABLE_MASK = HULL_TABLE_SIZE - 1;
+const MAX_HULLS = 1024;
+const MAX_ORG_PTS = 48;
+const HULL_VERTEX_FLOATS = 6; // x, y, z, race, edge, flash
+const MAX_HULL_VERTS = 49152;
+
+/**
+ * Pure zero-allocation 2D convex hull (Andrew's monotone chain).
+ * Writes CCW hull vertex indices (referencing px/py) into outHullIdx and
+ * returns the hull vertex count (0 if < 3 or degenerate/collinear).
+ */
+export function computeConvexHull2D(
+  px: Float32Array,
+  py: Float32Array,
+  count: number,
+  orderScratch: Int32Array,
+  outHullIdx: Int32Array
+): number {
+  if (count < 3) return 0;
+
+  for (let i = 0; i < count; i++) {
+    orderScratch[i] = i;
+  }
+
+  // Insertion sort by (x, y) — optimal for small organism dot counts (<= 48)
+  for (let i = 1; i < count; i++) {
+    const keyIdx = orderScratch[i];
+    const kx = px[keyIdx];
+    const ky = py[keyIdx];
+    let j = i - 1;
+    while (j >= 0) {
+      const prevIdx = orderScratch[j];
+      const pvx = px[prevIdx];
+      const pvy = py[prevIdx];
+      if (pvx > kx || (pvx === kx && pvy > ky)) {
+        orderScratch[j + 1] = prevIdx;
+        j--;
+      } else {
+        break;
+      }
+    }
+    orderScratch[j + 1] = keyIdx;
+  }
+
+  // Lower hull
+  let k = 0;
+  for (let i = 0; i < count; i++) {
+    const idx = orderScratch[i];
+    const x = px[idx];
+    const y = py[idx];
+    while (k >= 2) {
+      const a = outHullIdx[k - 2];
+      const b = outHullIdx[k - 1];
+      const cross = (px[b] - px[a]) * (y - py[a]) - (py[b] - py[a]) * (x - px[a]);
+      if (cross <= 1e-6) k--;
+      else break;
+    }
+    outHullIdx[k++] = idx;
+  }
+
+  // Upper hull
+  const t = k + 1;
+  for (let i = count - 2; i >= 0; i--) {
+    const idx = orderScratch[i];
+    const x = px[idx];
+    const y = py[idx];
+    while (k >= t) {
+      const a = outHullIdx[k - 2];
+      const b = outHullIdx[k - 1];
+      const cross = (px[b] - px[a]) * (y - py[a]) - (py[b] - py[a]) * (x - px[a]);
+      if (cross <= 1e-6) k--;
+      else break;
+    }
+    outHullIdx[k++] = idx;
+  }
+
+  const hullLen = k - 1;
+  return hullLen >= 3 ? hullLen : 0;
+}
 
 export interface DepthMetrics {
   scale: number;
@@ -223,17 +312,23 @@ export class WebGLRenderer {
 
   private readonly bgProgram: WebGLProgram;
   private readonly speckProgram: WebGLProgram;
+  private readonly hullProgram: WebGLProgram;
+  private readonly biteProgram: WebGLProgram;
   private readonly bondProgram: WebGLProgram;
   private readonly cellProgram: WebGLProgram;
 
   private readonly quadVbo: WebGLBuffer;
   private readonly quadIbo: WebGLBuffer;
   private readonly speckInstanceVbo: WebGLBuffer;
+  private readonly hullVbo: WebGLBuffer;
+  private readonly biteVbo: WebGLBuffer;
   private readonly bondVbo: WebGLBuffer;
   private readonly cellInstanceVbo: WebGLBuffer;
 
   private readonly bgVao: WebGLVertexArrayObject;
   private readonly speckVao: WebGLVertexArrayObject;
+  private readonly hullVao: WebGLVertexArrayObject;
+  private readonly biteVao: WebGLVertexArrayObject;
   private readonly bondVao: WebGLVertexArrayObject;
   private readonly cellVao: WebGLVertexArrayObject;
 
@@ -243,7 +338,9 @@ export class WebGLRenderer {
     worldSize: WebGLUniformLocation | null;
     isWrap: WebGLUniformLocation | null;
     biomesEnabled: WebGLUniformLocation | null;
+    obstaclesEnabled: WebGLUniformLocation | null;
     time: WebGLUniformLocation | null;
+    envParams: WebGLUniformLocation | null;
   };
 
   private readonly speckUniforms: {
@@ -252,6 +349,22 @@ export class WebGLRenderer {
     viewSize: WebGLUniformLocation | null;
     cellRadius: WebGLUniformLocation | null;
     time: WebGLUniformLocation | null;
+  };
+
+  private readonly hullUniforms: {
+    worldDepth: WebGLUniformLocation | null;
+    camPos: WebGLUniformLocation | null;
+    viewSize: WebGLUniformLocation | null;
+    focalDepth: WebGLUniformLocation | null;
+    fgTransparency: WebGLUniformLocation | null;
+  };
+
+  private readonly biteUniforms: {
+    worldSize: WebGLUniformLocation | null;
+    worldDepth: WebGLUniformLocation | null;
+    camPos: WebGLUniformLocation | null;
+    viewSize: WebGLUniformLocation | null;
+    isWrap: WebGLUniformLocation | null;
   };
 
   private readonly bondUniforms: {
@@ -270,7 +383,6 @@ export class WebGLRenderer {
     viewSize: WebGLUniformLocation | null;
     isWrap: WebGLUniformLocation | null;
     cellRadius: WebGLUniformLocation | null;
-    minDotRadius: WebGLUniformLocation | null;
     focalDepth: WebGLUniformLocation | null;
     fgTransparency: WebGLUniformLocation | null;
     depthBlurIntensity: WebGLUniformLocation | null;
@@ -280,8 +392,24 @@ export class WebGLRenderer {
   private readonly sortTemp = new Int32Array(MAX_PARTICLES);
   private readonly sortKeys = new Uint16Array(MAX_PARTICLES);
   private readonly sortHist = new Int32Array(256);
+  private readonly visibleIndices = new Int32Array(MAX_PARTICLES);
+  private readonly visiblePosZ = new Float32Array(MAX_PARTICLES);
   private readonly instanceData = new Float32Array(MAX_PARTICLES * INSTANCE_FLOATS);
   private readonly bondLineData = new Float32Array(MAX_BONDS * 2 * BOND_VERTEX_FLOATS);
+  private readonly hullTableKeys = new Int32Array(HULL_TABLE_SIZE);
+  private readonly hullTableSlot = new Int32Array(HULL_TABLE_SIZE);
+  private readonly hullHead = new Int32Array(MAX_HULLS);
+  private readonly hullNext = new Int32Array(MAX_PARTICLES);
+  private readonly hullRace = new Uint8Array(MAX_HULLS);
+  private readonly hullFlash = new Uint8Array(MAX_HULLS);
+  private readonly hullEnergySum = new Float32Array(MAX_HULLS);
+  private readonly hullDotCount = new Uint16Array(MAX_HULLS);
+  private readonly hullScratchX = new Float32Array(MAX_ORG_PTS);
+  private readonly hullScratchY = new Float32Array(MAX_ORG_PTS);
+  private readonly hullScratchZ = new Float32Array(MAX_ORG_PTS);
+  private readonly hullOrderScratch = new Int32Array(MAX_ORG_PTS);
+  private readonly hullOutIdx = new Int32Array(MAX_ORG_PTS * 2 + 2);
+  private readonly hullVertData = new Float32Array(MAX_HULL_VERTS * HULL_VERTEX_FLOATS);
 
   constructor(canvas: HTMLCanvasElement) {
     this.canvas = canvas;
@@ -297,6 +425,8 @@ export class WebGLRenderer {
 
     this.bgProgram = createProgram(gl, bgVertSrc, bgFragSrc);
     this.speckProgram = createProgram(gl, speckVertSrc, speckFragSrc);
+    this.hullProgram = createProgram(gl, hullVertSrc, hullFragSrc);
+    this.biteProgram = createProgram(gl, biteVertSrc, biteFragSrc);
     this.bondProgram = createProgram(gl, bondVertSrc, bondFragSrc);
     this.cellProgram = createProgram(gl, cellVertSrc, cellFragSrc);
 
@@ -306,10 +436,14 @@ export class WebGLRenderer {
     const quadVbo = gl.createBuffer();
     const quadIbo = gl.createBuffer();
     const speckInstanceVbo = gl.createBuffer();
+    const hullVbo = gl.createBuffer();
+    const biteVbo = gl.createBuffer();
     const bondVbo = gl.createBuffer();
     const cellInstanceVbo = gl.createBuffer();
     const bgVao = gl.createVertexArray();
     const speckVao = gl.createVertexArray();
+    const hullVao = gl.createVertexArray();
+    const biteVao = gl.createVertexArray();
     const bondVao = gl.createVertexArray();
     const cellVao = gl.createVertexArray();
 
@@ -317,10 +451,14 @@ export class WebGLRenderer {
       !quadVbo ||
       !quadIbo ||
       !speckInstanceVbo ||
+      !hullVbo ||
+      !biteVbo ||
       !bondVbo ||
       !cellInstanceVbo ||
       !bgVao ||
       !speckVao ||
+      !hullVao ||
+      !biteVao ||
       !bondVao ||
       !cellVao
     ) {
@@ -330,10 +468,14 @@ export class WebGLRenderer {
     this.quadVbo = quadVbo;
     this.quadIbo = quadIbo;
     this.speckInstanceVbo = speckInstanceVbo;
+    this.hullVbo = hullVbo;
+    this.biteVbo = biteVbo;
     this.bondVbo = bondVbo;
     this.cellInstanceVbo = cellInstanceVbo;
     this.bgVao = bgVao;
     this.speckVao = speckVao;
+    this.hullVao = hullVao;
+    this.biteVao = biteVao;
     this.bondVao = bondVao;
     this.cellVao = cellVao;
 
@@ -372,6 +514,45 @@ export class WebGLRenderer {
     gl.enableVertexAttribArray(3);
     gl.vertexAttribPointer(3, 1, gl.FLOAT, false, 16, 12);
     gl.vertexAttribDivisor(3, 1);
+
+    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, this.quadIbo);
+
+    // Polygonal organism hull triangle-fan VAO (6 floats: x, y, z, race, edge, flash)
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.hullVbo);
+    gl.bufferData(gl.ARRAY_BUFFER, this.hullVertData.byteLength, gl.DYNAMIC_DRAW);
+
+    gl.bindVertexArray(this.hullVao);
+    const hullStride = HULL_VERTEX_FLOATS * 4;
+    gl.enableVertexAttribArray(0);
+    gl.vertexAttribPointer(0, 3, gl.FLOAT, false, hullStride, 0);
+    gl.enableVertexAttribArray(1);
+    gl.vertexAttribPointer(1, 1, gl.FLOAT, false, hullStride, 12);
+    gl.enableVertexAttribArray(2);
+    gl.vertexAttribPointer(2, 1, gl.FLOAT, false, hullStride, 16);
+    gl.enableVertexAttribArray(3);
+    gl.vertexAttribPointer(3, 1, gl.FLOAT, false, hullStride, 20);
+
+    // Expanding bite/kill/armor shockwave bursts VAO (6 floats: x, y, z, age, duration, kind)
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.biteVbo);
+    gl.bufferData(
+      gl.ARRAY_BUFFER,
+      MAX_BITE_BURSTS * BITE_BURST_FLOATS * 4,
+      gl.DYNAMIC_DRAW
+    );
+
+    gl.bindVertexArray(this.biteVao);
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.quadVbo);
+    gl.enableVertexAttribArray(0);
+    gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 8, 0);
+
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.biteVbo);
+    const biteStride = BITE_BURST_FLOATS * 4;
+    gl.enableVertexAttribArray(1);
+    gl.vertexAttribPointer(1, 3, gl.FLOAT, false, biteStride, 0);
+    gl.vertexAttribDivisor(1, 1);
+    gl.enableVertexAttribArray(2);
+    gl.vertexAttribPointer(2, 3, gl.FLOAT, false, biteStride, 12);
+    gl.vertexAttribDivisor(2, 1);
 
     gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, this.quadIbo);
 
@@ -425,13 +606,25 @@ export class WebGLRenderer {
         gl.getUniformLocation(this.bgProgram, 'uBiomeZones'),
       BIOME_ZONE_DATA
     );
+    gl.uniform4fv(
+      gl.getUniformLocation(this.bgProgram, 'uTerrainSegA[0]') ??
+        gl.getUniformLocation(this.bgProgram, 'uTerrainSegA'),
+      TERRAIN_SEG_A_DATA
+    );
+    gl.uniform1fv(
+      gl.getUniformLocation(this.bgProgram, 'uTerrainSegR[0]') ??
+        gl.getUniformLocation(this.bgProgram, 'uTerrainSegR'),
+      TERRAIN_SEG_R_DATA
+    );
     this.bgUniforms = {
       camPos: gl.getUniformLocation(this.bgProgram, 'uCamPos'),
       viewSize: gl.getUniformLocation(this.bgProgram, 'uViewSize'),
       worldSize: gl.getUniformLocation(this.bgProgram, 'uWorldSize'),
       isWrap: gl.getUniformLocation(this.bgProgram, 'uIsWrap'),
       biomesEnabled: gl.getUniformLocation(this.bgProgram, 'uBiomesEnabled'),
+      obstaclesEnabled: gl.getUniformLocation(this.bgProgram, 'uObstaclesEnabled'),
       time: gl.getUniformLocation(this.bgProgram, 'uTime'),
+      envParams: gl.getUniformLocation(this.bgProgram, 'uEnvParams'),
     };
 
     // Static speck uniforms + cached dynamic locations
@@ -446,6 +639,32 @@ export class WebGLRenderer {
       viewSize: gl.getUniformLocation(this.speckProgram, 'uViewSize'),
       cellRadius: gl.getUniformLocation(this.speckProgram, 'uCellRadius'),
       time: gl.getUniformLocation(this.speckProgram, 'uTime'),
+    };
+
+    // Static hull uniforms + cached dynamic locations
+    gl.useProgram(this.hullProgram);
+    gl.uniform3fv(gl.getUniformLocation(this.hullProgram, 'uBgBase'), BG_BASE_RGB);
+    gl.uniform3fv(
+      gl.getUniformLocation(this.hullProgram, 'uRaceColors[0]') ??
+        gl.getUniformLocation(this.hullProgram, 'uRaceColors'),
+      RACE_MEMBRANE_RGB
+    );
+    this.hullUniforms = {
+      worldDepth: gl.getUniformLocation(this.hullProgram, 'uWorldDepth'),
+      camPos: gl.getUniformLocation(this.hullProgram, 'uCamPos'),
+      viewSize: gl.getUniformLocation(this.hullProgram, 'uViewSize'),
+      focalDepth: gl.getUniformLocation(this.hullProgram, 'uFocalDepth'),
+      fgTransparency: gl.getUniformLocation(this.hullProgram, 'uFgTransparency'),
+    };
+
+    // Cached dynamic bite-burst uniforms
+    gl.useProgram(this.biteProgram);
+    this.biteUniforms = {
+      worldSize: gl.getUniformLocation(this.biteProgram, 'uWorldSize'),
+      worldDepth: gl.getUniformLocation(this.biteProgram, 'uWorldDepth'),
+      camPos: gl.getUniformLocation(this.biteProgram, 'uCamPos'),
+      viewSize: gl.getUniformLocation(this.biteProgram, 'uViewSize'),
+      isWrap: gl.getUniformLocation(this.biteProgram, 'uIsWrap'),
     };
 
     // Static bond uniforms + cached dynamic locations
@@ -466,7 +685,7 @@ export class WebGLRenderer {
     gl.uniform3fv(
       gl.getUniformLocation(this.cellProgram, 'uMembraneColors[0]') ??
         gl.getUniformLocation(this.cellProgram, 'uMembraneColors'),
-      SPECIES_MEMBRANE_RGB
+      DOT_PALETTE_RGB
     );
 
     this.cellUniforms = {
@@ -476,7 +695,6 @@ export class WebGLRenderer {
       viewSize: gl.getUniformLocation(this.cellProgram, 'uViewSize'),
       isWrap: gl.getUniformLocation(this.cellProgram, 'uIsWrap'),
       cellRadius: gl.getUniformLocation(this.cellProgram, 'uCellRadius'),
-      minDotRadius: gl.getUniformLocation(this.cellProgram, 'uMinDotRadius'),
       focalDepth: gl.getUniformLocation(this.cellProgram, 'uFocalDepth'),
       fgTransparency: gl.getUniformLocation(this.cellProgram, 'uFgTransparency'),
       depthBlurIntensity: gl.getUniformLocation(
@@ -513,7 +731,21 @@ export class WebGLRenderer {
     cssHeight: number = Math.max(1, this.canvas.clientHeight || this.canvas.height || 720),
     bonds?: BondBuffers,
     grabMask?: Uint8Array,
-    biomesEnabled = false
+    biomesEnabled = false,
+    useRoles = false,
+    envParams: {
+      temperature: number;
+      lightExposure: number;
+      toxicity: number;
+      obstaclesEnabled?: boolean;
+    } = {
+      temperature: 25,
+      lightExposure: 1.0,
+      toxicity: 0.0,
+      obstaclesEnabled: false,
+    },
+    biteBursts?: Float32Array,
+    biteBurstCount = 0
   ): void {
     if (this.disposed) return;
     const gl = this.gl;
@@ -521,7 +753,6 @@ export class WebGLRenderer {
     const isWrap = boundaryMode === 'wrap' ? 1.0 : 0.0;
     const safeCssH = Math.max(1, cssHeight);
     const { viewWidth, viewHeight } = getViewSize(camera.zoom, cssWidth, safeCssH);
-    const minDotRadius = 1.8 * (viewHeight / safeCssH);
 
     gl.disable(gl.DEPTH_TEST);
 
@@ -533,7 +764,14 @@ export class WebGLRenderer {
     gl.uniform2f(this.bgUniforms.worldSize, worldWidth, worldHeight);
     gl.uniform1f(this.bgUniforms.isWrap, isWrap);
     gl.uniform1f(this.bgUniforms.biomesEnabled, biomesEnabled ? 1.0 : 0.0);
+    gl.uniform1f(this.bgUniforms.obstaclesEnabled, envParams.obstaclesEnabled ? 1.0 : 0.0);
     gl.uniform1f(this.bgUniforms.time, timeSeconds);
+    gl.uniform3f(
+      this.bgUniforms.envParams,
+      envParams.temperature,
+      envParams.lightExposure,
+      envParams.toxicity
+    );
     gl.bindVertexArray(this.bgVao);
     gl.drawElements(gl.TRIANGLES, 6, gl.UNSIGNED_SHORT, 0);
 
@@ -550,10 +788,200 @@ export class WebGLRenderer {
     gl.bindVertexArray(this.speckVao);
     gl.drawElementsInstanced(gl.TRIANGLES, 6, gl.UNSIGNED_SHORT, 0, AMBIENT_SPECK_COUNT);
 
-    // 3. Structural organism bonds pass (underneath dots)
+    // 3. Frustum-culled soft organism body silhouettes + structural bonds (underneath dots)
+    const cullMargin = optics.cellRadius * 4.5 + 45;
+    const cullHalfW = viewWidth * 0.5 + cullMargin;
+    const cullHalfH = viewHeight * 0.5 + cullMargin;
+    const halfWorldW = worldWidth * 0.5;
+    const halfWorldH = worldHeight * 0.5;
+
+    if (useRoles && count > 0) {
+      const tableKeys = this.hullTableKeys;
+      const tableSlot = this.hullTableSlot;
+      const hullHead = this.hullHead;
+      const hullNext = this.hullNext;
+      tableKeys.fill(0);
+      let hullUsed = 0;
+
+      const posX = buffers.posX;
+      const posY = buffers.posY;
+      const posZ = buffers.posZ;
+      const orgIds = buffers.organismId;
+      const races = buffers.race;
+
+      for (let i = 0; i < count; i++) {
+        const oid = orgIds[i];
+        if (oid <= 0) continue;
+        let h = ((oid * 2654435761) >>> 0) & HULL_TABLE_MASK;
+        let found = -1;
+        for (let probe = 0; probe < 32; probe++) {
+          const k = tableKeys[h];
+          if (k === oid) {
+            found = tableSlot[h];
+            break;
+          }
+          if (k === 0) {
+            if (hullUsed >= MAX_HULLS) break;
+            found = hullUsed++;
+            tableKeys[h] = oid;
+            tableSlot[h] = found;
+            hullHead[found] = -1;
+            this.hullRace[found] = races[i] & 3;
+            this.hullFlash[found] = 0;
+            this.hullEnergySum[found] = 0;
+            this.hullDotCount[found] = 0;
+            break;
+          }
+          h = (h + 1) & HULL_TABLE_MASK;
+        }
+        if (found < 0) continue;
+        hullNext[i] = hullHead[found];
+        hullHead[found] = i;
+        this.hullDotCount[found]++;
+        this.hullEnergySum[found] += buffers.energy.length > i ? buffers.energy[i] : 0.85;
+        if (grabMask && (grabMask[i] & 2) !== 0) {
+          this.hullFlash[found] = 1;
+        }
+      }
+
+      if (hullUsed > 0) {
+        const sx = this.hullScratchX;
+        const sy = this.hullScratchY;
+        const sz = this.hullScratchZ;
+        const orderScratch = this.hullOrderScratch;
+        const outHull = this.hullOutIdx;
+        const vertData = this.hullVertData;
+        const hullCullW = viewWidth * 0.5 + 120;
+        const hullCullH = viewHeight * 0.5 + 120;
+        let vertCursor = 0;
+
+        for (let s = 0; s < hullUsed; s++) {
+          if (this.hullDotCount[s] < 3) continue;
+          let pIdx = hullHead[s];
+          if (pIdx < 0) continue;
+
+          // Unwrap organism into continuous camera-local coordinates around its first dot
+          const rawAx = posX[pIdx];
+          const rawAy = posY[pIdx];
+          let baseX = rawAx;
+          let baseY = rawAy;
+          if (isWrap > 0.5) {
+            baseX -= worldWidth * Math.round((rawAx - camera.x) / worldWidth);
+            baseY -= worldHeight * Math.round((rawAy - camera.y) / worldHeight);
+          }
+
+          let minX = Infinity;
+          let maxX = -Infinity;
+          let minY = Infinity;
+          let maxY = -Infinity;
+          let ptCount = 0;
+          while (pIdx >= 0 && ptCount < MAX_ORG_PTS) {
+            let dx = posX[pIdx] - rawAx;
+            let dy = posY[pIdx] - rawAy;
+            if (isWrap > 0.5) {
+              dx -= worldWidth * Math.round(dx / worldWidth);
+              dy -= worldHeight * Math.round(dy / worldHeight);
+            }
+            const wx = baseX + dx;
+            const wy = baseY + dy;
+            sx[ptCount] = wx;
+            sy[ptCount] = wy;
+            sz[ptCount] = posZ[pIdx];
+            if (wx < minX) minX = wx;
+            if (wx > maxX) maxX = wx;
+            if (wy < minY) minY = wy;
+            if (wy > maxY) maxY = wy;
+            ptCount++;
+            pIdx = hullNext[pIdx];
+          }
+
+          if (ptCount < 3) continue;
+          // Quick AABB frustum cull
+          if (
+            maxX < camera.x - hullCullW ||
+            minX > camera.x + hullCullW ||
+            maxY < camera.y - hullCullH ||
+            minY > camera.y + hullCullH
+          ) {
+            continue;
+          }
+
+          const hLen = computeConvexHull2D(sx, sy, ptCount, orderScratch, outHull);
+          if (hLen < 3) continue;
+          if (vertCursor + hLen * 3 > MAX_HULL_VERTS) break;
+
+          // Compute centroid of hull polygon for clean non-overlapping triangle fan
+          let cx = 0;
+          let cy = 0;
+          let cz = 0;
+          for (let k = 0; k < hLen; k++) {
+            const hi = outHull[k];
+            cx += sx[hi];
+            cy += sy[hi];
+            cz += sz[hi];
+          }
+          const invH = 1 / hLen;
+          cx *= invH;
+          cy *= invH;
+          cz *= invH;
+
+          const raceVal = this.hullRace[s];
+          const avgE = this.hullEnergySum[s] / this.hullDotCount[s];
+          const energyLift = clamp((avgE - 0.90) / 0.50, 0, 1) * 0.45;
+          const flashVal = this.hullFlash[s] !== 0 ? 1.0 : energyLift;
+          let fIdx = vertCursor * HULL_VERTEX_FLOATS;
+          for (let k = 0; k < hLen; k++) {
+            const ia = outHull[k];
+            const ib = outHull[(k + 1) % hLen];
+
+            // Center vertex (edge = 0.0)
+            vertData[fIdx++] = cx;
+            vertData[fIdx++] = cy;
+            vertData[fIdx++] = cz;
+            vertData[fIdx++] = raceVal;
+            vertData[fIdx++] = 0.0;
+            vertData[fIdx++] = flashVal;
+
+            // Hull vertex A (edge = 1.0)
+            vertData[fIdx++] = sx[ia];
+            vertData[fIdx++] = sy[ia];
+            vertData[fIdx++] = sz[ia];
+            vertData[fIdx++] = raceVal;
+            vertData[fIdx++] = 1.0;
+            vertData[fIdx++] = flashVal;
+
+            // Hull vertex B (edge = 1.0)
+            vertData[fIdx++] = sx[ib];
+            vertData[fIdx++] = sy[ib];
+            vertData[fIdx++] = sz[ib];
+            vertData[fIdx++] = raceVal;
+            vertData[fIdx++] = 1.0;
+            vertData[fIdx++] = flashVal;
+          }
+          vertCursor += hLen * 3;
+        }
+
+        if (vertCursor > 0) {
+          gl.bindBuffer(gl.ARRAY_BUFFER, this.hullVbo);
+          gl.bufferSubData(
+            gl.ARRAY_BUFFER,
+            0,
+            vertData.subarray(0, vertCursor * HULL_VERTEX_FLOATS)
+          );
+
+          gl.useProgram(this.hullProgram);
+          gl.uniform1f(this.hullUniforms.worldDepth, worldDepth);
+          gl.uniform2f(this.hullUniforms.camPos, camera.x, camera.y);
+          gl.uniform2f(this.hullUniforms.viewSize, viewWidth, viewHeight);
+          gl.uniform1f(this.hullUniforms.focalDepth, optics.focalDepth);
+          gl.uniform1f(this.hullUniforms.fgTransparency, optics.foregroundTransparency);
+          gl.bindVertexArray(this.hullVao);
+          gl.drawArrays(gl.TRIANGLES, 0, vertCursor);
+        }
+      }
+    }
+
     if (optics.showBonds && bonds && bonds.activeCount > 0 && count > 0) {
-      const halfW = worldWidth * 0.5;
-      const halfH = worldHeight * 0.5;
       const bCount = Math.min(bonds.activeCount, MAX_BONDS);
       let floatCursor = 0;
 
@@ -569,28 +997,66 @@ export class WebGLRenderer {
         const by = buffers.posY[b];
         const bz = buffers.posZ[b];
 
-        // Skip bonds straddling either the world edge or the camera-centered wrap seam
+        let dax = ax - camera.x;
+        let day = ay - camera.y;
+        let dbx = bx - camera.x;
+        let dby = by - camera.y;
+
         if (isWrap > 0.5) {
-          let dax = ax - camera.x;
-          let day = ay - camera.y;
-          let dbx = bx - camera.x;
-          let dby = by - camera.y;
           dax -= worldWidth * Math.round(dax / worldWidth);
           day -= worldHeight * Math.round(day / worldHeight);
           dbx -= worldWidth * Math.round(dbx / worldWidth);
           dby -= worldHeight * Math.round(dby / worldHeight);
-          if (Math.abs(dbx - dax) > halfW || Math.abs(dby - day) > halfH) {
+          if (Math.abs(dbx - dax) > halfWorldW || Math.abs(dby - day) > halfWorldH) {
             continue;
           }
         }
 
-        const slotA = (speciesSlots[buffers.type[a]] ?? 0) * 3;
-        const slotB = (speciesSlots[buffers.type[b]] ?? 0) * 3;
-        const r = (SPECIES_MEMBRANE_RGB[slotA] + SPECIES_MEMBRANE_RGB[slotB]) * 0.35 + 0.25;
-        const g =
-          (SPECIES_MEMBRANE_RGB[slotA + 1] + SPECIES_MEMBRANE_RGB[slotB + 1]) * 0.35 + 0.25;
-        const bl =
-          (SPECIES_MEMBRANE_RGB[slotA + 2] + SPECIES_MEMBRANE_RGB[slotB + 2]) * 0.35 + 0.25;
+        // Frustum cull bonds where both endpoints lie outside viewport
+        const aIn = Math.abs(dax) <= cullHalfW && Math.abs(day) <= cullHalfH;
+        const bIn = Math.abs(dbx) <= cullHalfW && Math.abs(dby) <= cullHalfH;
+        if (!aIn && !bIn) continue;
+
+        const orgA = buffers.organismId[a];
+        const orgB = buffers.organismId[b];
+        let r: number;
+        let g: number;
+        let bl: number;
+        if (useRoles && orgA > 0 && orgB > 0) {
+          if (orgA !== orgB) {
+            // Inter-organism colonial Link bridge -> crisp pearl-white
+            r = 0.94;
+            g = 0.97;
+            bl = 1.0;
+          } else {
+            // Intra-organism structural skeleton -> bright race hue
+            const rIdx = (13 + (buffers.race[a] & 3)) * 3;
+            r = DOT_PALETTE_RGB[rIdx] * 0.82 + 0.18;
+            g = DOT_PALETTE_RGB[rIdx + 1] * 0.82 + 0.18;
+            bl = DOT_PALETTE_RGB[rIdx + 2] * 0.82 + 0.18;
+          }
+        } else {
+          const colorIdxA =
+            resolveDotColorIndex(
+              buffers.role[a],
+              buffers.race[a],
+              orgA,
+              useRoles,
+              speciesSlots[buffers.type[a]] ?? 0
+            ) * 3;
+          const colorIdxB =
+            resolveDotColorIndex(
+              buffers.role[b],
+              buffers.race[b],
+              orgB,
+              useRoles,
+              speciesSlots[buffers.type[b]] ?? 0
+            ) * 3;
+
+          r = (DOT_PALETTE_RGB[colorIdxA] + DOT_PALETTE_RGB[colorIdxB]) * 0.35 + 0.25;
+          g = (DOT_PALETTE_RGB[colorIdxA + 1] + DOT_PALETTE_RGB[colorIdxB + 1]) * 0.35 + 0.25;
+          bl = (DOT_PALETTE_RGB[colorIdxA + 2] + DOT_PALETTE_RGB[colorIdxB + 2]) * 0.35 + 0.25;
+        }
 
         this.bondLineData[floatCursor++] = ax;
         this.bondLineData[floatCursor++] = ay;
@@ -628,54 +1094,99 @@ export class WebGLRenderer {
       }
     }
 
-    // 4. Back-to-front sorted direct particle dots pass (outer glow stripped)
+    // 4. Viewport frustum culling + back-to-front sorted direct particle dots pass
     if (count > 0) {
-      sortParticlesByZ(
-        buffers.posZ,
-        count,
-        worldDepth,
-        this.sortIndices,
-        this.sortTemp,
-        this.sortKeys,
-        this.sortHist
-      );
-
-      for (let k = 0; k < count; k++) {
-        const idx = this.sortIndices[k];
-        const base = k * INSTANCE_FLOATS;
-        this.instanceData[base] = buffers.posX[idx];
-        this.instanceData[base + 1] = buffers.posY[idx];
-        this.instanceData[base + 2] = buffers.posZ[idx];
-        this.instanceData[base + 3] = speciesSlots[buffers.type[idx]] ?? 0;
-        this.instanceData[base + 4] = grabMask && grabMask[idx] !== 0 ? 1.0 : 0.0;
+      let visibleCount = 0;
+      const posX = buffers.posX;
+      const posY = buffers.posY;
+      const posZ = buffers.posZ;
+      for (let i = 0; i < count; i++) {
+        let dx = posX[i] - camera.x;
+        let dy = posY[i] - camera.y;
+        if (isWrap > 0.5) {
+          dx -= worldWidth * Math.round(dx / worldWidth);
+          dy -= worldHeight * Math.round(dy / worldHeight);
+        }
+        if (Math.abs(dx) <= cullHalfW && Math.abs(dy) <= cullHalfH) {
+          this.visibleIndices[visibleCount] = i;
+          this.visiblePosZ[visibleCount] = posZ[i];
+          visibleCount++;
+        }
       }
 
-      gl.bindBuffer(gl.ARRAY_BUFFER, this.cellInstanceVbo);
+      if (visibleCount > 0) {
+        sortParticlesByZ(
+          this.visiblePosZ,
+          visibleCount,
+          worldDepth,
+          this.sortIndices,
+          this.sortTemp,
+          this.sortKeys,
+          this.sortHist
+        );
+
+        for (let k = 0; k < visibleCount; k++) {
+          const idx = this.visibleIndices[this.sortIndices[k]];
+          const base = k * INSTANCE_FLOATS;
+          this.instanceData[base] = posX[idx];
+          this.instanceData[base + 1] = posY[idx];
+          this.instanceData[base + 2] = posZ[idx];
+          this.instanceData[base + 3] = resolveDotColorIndex(
+            buffers.role[idx],
+            buffers.race[idx],
+            buffers.organismId[idx],
+            useRoles,
+            speciesSlots[buffers.type[idx]] ?? 0
+          );
+          const m = grabMask ? grabMask[idx] : 0;
+          this.instanceData[base + 4] = (m & 2) !== 0 ? 2.0 : (m & 1) !== 0 ? 1.0 : 0.0;
+        }
+
+        gl.bindBuffer(gl.ARRAY_BUFFER, this.cellInstanceVbo);
+        gl.bufferSubData(
+          gl.ARRAY_BUFFER,
+          0,
+          this.instanceData.subarray(0, visibleCount * INSTANCE_FLOATS)
+        );
+
+        gl.useProgram(this.cellProgram);
+        gl.uniform2f(this.cellUniforms.worldSize, worldWidth, worldHeight);
+        gl.uniform1f(this.cellUniforms.worldDepth, worldDepth);
+        gl.uniform2f(this.cellUniforms.camPos, camera.x, camera.y);
+        gl.uniform2f(this.cellUniforms.viewSize, viewWidth, viewHeight);
+        gl.uniform1f(this.cellUniforms.isWrap, isWrap);
+        gl.uniform1f(this.cellUniforms.cellRadius, optics.cellRadius);
+        gl.uniform1f(this.cellUniforms.focalDepth, optics.focalDepth);
+        gl.uniform1f(
+          this.cellUniforms.fgTransparency,
+          optics.foregroundTransparency
+        );
+        gl.uniform1f(
+          this.cellUniforms.depthBlurIntensity,
+          optics.depthBlurIntensity
+        );
+        gl.bindVertexArray(this.cellVao);
+        gl.drawElementsInstanced(gl.TRIANGLES, 6, gl.UNSIGNED_SHORT, 0, visibleCount);
+      }
+    }
+
+    // 5. Expanding bite / kill / armor shockwave bursts pass (on top of dots)
+    if (biteBursts && biteBurstCount > 0) {
+      const bCount = Math.min(biteBurstCount, MAX_BITE_BURSTS);
+      gl.bindBuffer(gl.ARRAY_BUFFER, this.biteVbo);
       gl.bufferSubData(
         gl.ARRAY_BUFFER,
         0,
-        this.instanceData.subarray(0, count * INSTANCE_FLOATS)
+        biteBursts.subarray(0, bCount * BITE_BURST_FLOATS)
       );
-
-      gl.useProgram(this.cellProgram);
-      gl.uniform2f(this.cellUniforms.worldSize, worldWidth, worldHeight);
-      gl.uniform1f(this.cellUniforms.worldDepth, worldDepth);
-      gl.uniform2f(this.cellUniforms.camPos, camera.x, camera.y);
-      gl.uniform2f(this.cellUniforms.viewSize, viewWidth, viewHeight);
-      gl.uniform1f(this.cellUniforms.isWrap, isWrap);
-      gl.uniform1f(this.cellUniforms.cellRadius, optics.cellRadius);
-      gl.uniform1f(this.cellUniforms.minDotRadius, minDotRadius);
-      gl.uniform1f(this.cellUniforms.focalDepth, optics.focalDepth);
-      gl.uniform1f(
-        this.cellUniforms.fgTransparency,
-        optics.foregroundTransparency
-      );
-      gl.uniform1f(
-        this.cellUniforms.depthBlurIntensity,
-        optics.depthBlurIntensity
-      );
-      gl.bindVertexArray(this.cellVao);
-      gl.drawElementsInstanced(gl.TRIANGLES, 6, gl.UNSIGNED_SHORT, 0, count);
+      gl.useProgram(this.biteProgram);
+      gl.uniform2f(this.biteUniforms.worldSize, worldWidth, worldHeight);
+      gl.uniform1f(this.biteUniforms.worldDepth, worldDepth);
+      gl.uniform2f(this.biteUniforms.camPos, camera.x, camera.y);
+      gl.uniform2f(this.biteUniforms.viewSize, viewWidth, viewHeight);
+      gl.uniform1f(this.biteUniforms.isWrap, isWrap);
+      gl.bindVertexArray(this.biteVao);
+      gl.drawElementsInstanced(gl.TRIANGLES, 6, gl.UNSIGNED_SHORT, 0, bCount);
     }
 
     gl.bindVertexArray(null);
@@ -687,15 +1198,21 @@ export class WebGLRenderer {
     const gl = this.gl;
     gl.deleteVertexArray(this.bgVao);
     gl.deleteVertexArray(this.speckVao);
+    gl.deleteVertexArray(this.hullVao);
+    gl.deleteVertexArray(this.biteVao);
     gl.deleteVertexArray(this.bondVao);
     gl.deleteVertexArray(this.cellVao);
     gl.deleteBuffer(this.quadVbo);
     gl.deleteBuffer(this.quadIbo);
     gl.deleteBuffer(this.speckInstanceVbo);
+    gl.deleteBuffer(this.hullVbo);
+    gl.deleteBuffer(this.biteVbo);
     gl.deleteBuffer(this.bondVbo);
     gl.deleteBuffer(this.cellInstanceVbo);
     gl.deleteProgram(this.bgProgram);
     gl.deleteProgram(this.speckProgram);
+    gl.deleteProgram(this.hullProgram);
+    gl.deleteProgram(this.biteProgram);
     gl.deleteProgram(this.bondProgram);
     gl.deleteProgram(this.cellProgram);
   }

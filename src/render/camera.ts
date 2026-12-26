@@ -1,7 +1,7 @@
 import type { BoundaryMode, CameraState } from '../sim/types';
 
 export const BASE_VIEW_HEIGHT = 1000;
-export const MIN_ZOOM = 0.16;
+export const MIN_ZOOM = 0.10;
 export const MAX_ZOOM = 4.5;
 export const DEFAULT_ZOOM = 1.0;
 

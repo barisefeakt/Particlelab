@@ -116,7 +116,7 @@ describe('Camera math', () => {
     expect(tooClose.zoom).toBe(MAX_ZOOM);
     const tooFar = zoomCameraAtPoint(start, 0.001, localX, localY, cssW, cssH, worldW, worldH, 'wrap');
     expect(tooFar.zoom).toBe(MIN_ZOOM);
-    expect(MIN_ZOOM).toBeCloseTo(0.16, 5);
+    expect(MIN_ZOOM).toBeCloseTo(0.10, 5);
   });
 
   it('normalizes camera position according to boundary mode', () => {

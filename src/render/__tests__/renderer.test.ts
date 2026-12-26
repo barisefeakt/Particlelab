@@ -3,12 +3,33 @@ import bgVertSrc from '../shaders/bg.vert.glsl?raw';
 import bgFragSrc from '../shaders/bg.frag.glsl?raw';
 import speckVertSrc from '../shaders/speck.vert.glsl?raw';
 import speckFragSrc from '../shaders/speck.frag.glsl?raw';
+import hullVertSrc from '../shaders/hull.vert.glsl?raw';
+import hullFragSrc from '../shaders/hull.frag.glsl?raw';
+import biteVertSrc from '../shaders/bite.vert.glsl?raw';
+import biteFragSrc from '../shaders/bite.frag.glsl?raw';
 import bondVertSrc from '../shaders/bond.vert.glsl?raw';
 import bondFragSrc from '../shaders/bond.frag.glsl?raw';
 import cellVertSrc from '../shaders/cell.vert.glsl?raw';
 import cellFragSrc from '../shaders/cell.frag.glsl?raw';
-import { computeDepthMetrics, sortParticlesByZ } from '../renderer';
-import { MAX_PARTICLES, OpticsParams } from '../../sim/types';
+import { computeConvexHull2D, computeDepthMetrics, sortParticlesByZ } from '../renderer';
+import { resolveDotColorIndex } from '../../config/palette';
+import {
+  MAX_PARTICLES,
+  OpticsParams,
+  RACE_ARCHAEA,
+  RACE_BACTERIA,
+  RACE_FUNGI,
+  RACE_PLANT,
+  ROLE_ANCHOR,
+  ROLE_ARMOR,
+  ROLE_CHLOROPLAST,
+  ROLE_CORE,
+  ROLE_LINK,
+  ROLE_MEMBRANE,
+  ROLE_MOUTH,
+  ROLE_MUSCLE,
+  ROLE_TOXIN,
+} from '../../sim/types';
 
 const DEFAULT_OPTICS: OpticsParams = {
   focalDepth: 0.5,
@@ -167,6 +188,10 @@ describe('GLSL shader source contracts', () => {
     ['bg.frag.glsl', bgFragSrc],
     ['speck.vert.glsl', speckVertSrc],
     ['speck.frag.glsl', speckFragSrc],
+    ['hull.vert.glsl', hullVertSrc],
+    ['hull.frag.glsl', hullFragSrc],
+    ['bite.vert.glsl', biteVertSrc],
+    ['bite.frag.glsl', biteFragSrc],
     ['bond.vert.glsl', bondVertSrc],
     ['bond.frag.glsl', bondFragSrc],
     ['cell.vert.glsl', cellVertSrc],
@@ -192,6 +217,11 @@ describe('GLSL shader source contracts', () => {
     expect(bgFragSrc).toContain('uIsWrap');
     expect(bgFragSrc).toContain('uBiomesEnabled');
     expect(bgFragSrc).toContain('uBiomeZones');
+    expect(bgFragSrc).toContain('uEnvParams');
+    expect(bgFragSrc).toContain('uObstaclesEnabled');
+    expect(bgFragSrc).toContain('uTerrainSegA');
+    expect(bgFragSrc).toContain('gridFade');
+    expect(bgFragSrc).toContain('outerSdf');
 
     expect(speckFragSrc).toContain('uSpeckColor * alpha');
     expect(speckVertSrc).toContain('uCamPos');
@@ -203,18 +233,33 @@ describe('GLSL shader source contracts', () => {
     expect(cellVertSrc).toContain('uCamPos');
     expect(cellVertSrc).toContain('uViewSize');
     expect(cellVertSrc).toContain('uIsWrap');
-    expect(cellVertSrc).toContain('uMinDotRadius');
+    expect(cellVertSrc).not.toContain('uMinDotRadius');
+    expect(cellVertSrc).toContain('float worldRadius = uCellRadius * scale;');
 
     expect(bondVertSrc).toContain('uCamPos');
     expect(bondVertSrc).toContain('uViewSize');
     expect(bondFragSrc).toContain('uFocalDepth');
 
-    // Outer glow halo & bio-mode dimming removed; 3D DoF optics & grab highlight present
+    expect(hullVertSrc).toContain('uCamPos');
+    expect(hullVertSrc).toContain('uViewSize');
+    expect(hullVertSrc).toContain('aEdge');
+    expect(hullVertSrc).toContain('aFlash');
+    expect(hullFragSrc).toContain('uRaceColors');
+    expect(hullFragSrc).toContain('fwidth');
+
+    expect(biteVertSrc).toContain('aBurstMeta');
+    expect(biteVertSrc).toContain('uCamPos');
+    expect(biteFragSrc).toContain('fwidth');
+
+    // Outer glow halo & bio-mode dimming removed; 3D DoF optics, bite flash & grab highlight present
     expect(cellFragSrc).not.toContain('glowFalloff');
     expect(cellFragSrc).not.toContain('glowA');
     expect(cellFragSrc).not.toContain('idleFade');
     expect(cellFragSrc).not.toContain('totalFog');
+    expect(cellFragSrc).toContain('uMembraneColors[21]');
+    expect(cellFragSrc).toContain('fwidth(distRaw)');
     expect(cellFragSrc).toContain('vHighlight');
+    expect(cellFragSrc).toContain('vHighlight > 1.5');
     expect(cellFragSrc).toContain('quadMask');
     expect(cellFragSrc).toContain('1.0 - smoothstep(1.30, 1.65, distRaw)');
     expect(cellFragSrc).toContain('dotCov');
@@ -222,5 +267,64 @@ describe('GLSL shader source contracts', () => {
     expect(cellFragSrc).toContain('dofBlur');
     expect(cellFragSrc).toContain('edgeSoft');
     expect(cellFragSrc).toContain('finalDotCol * dotA');
+  });
+});
+
+describe('resolveDotColorIndex', () => {
+  it('tints only structural building materials (Membrane & Core) to race hue on living organisms', () => {
+    expect(resolveDotColorIndex(ROLE_MEMBRANE, RACE_PLANT, 42, true, 2)).toBe(13);
+    expect(resolveDotColorIndex(ROLE_MEMBRANE, RACE_ARCHAEA, 42, true, 2)).toBe(14);
+    expect(resolveDotColorIndex(ROLE_MEMBRANE, RACE_FUNGI, 42, true, 2)).toBe(15);
+    expect(resolveDotColorIndex(ROLE_MEMBRANE, RACE_BACTERIA, 42, true, 2)).toBe(16);
+
+    expect(resolveDotColorIndex(ROLE_CORE, RACE_PLANT, 42, true, 4)).toBe(17);
+    expect(resolveDotColorIndex(ROLE_CORE, RACE_ARCHAEA, 42, true, 4)).toBe(18);
+    expect(resolveDotColorIndex(ROLE_CORE, RACE_FUNGI, 42, true, 4)).toBe(19);
+    expect(resolveDotColorIndex(ROLE_CORE, RACE_BACTERIA, 42, true, 4)).toBe(20);
+
+    // Functional and foreign-exclusive roles retain their distinct role colors
+    expect(resolveDotColorIndex(ROLE_MOUTH, RACE_BACTERIA, 42, true, 1)).toBe(ROLE_MOUTH);
+    expect(resolveDotColorIndex(ROLE_MUSCLE, RACE_FUNGI, 42, true, 0)).toBe(ROLE_MUSCLE);
+    expect(resolveDotColorIndex(ROLE_ARMOR, RACE_ARCHAEA, 42, true, 6)).toBe(ROLE_ARMOR);
+    expect(resolveDotColorIndex(ROLE_ANCHOR, RACE_PLANT, 42, true, 2)).toBe(ROLE_ANCHOR);
+    expect(resolveDotColorIndex(ROLE_LINK, RACE_PLANT, 42, true, 2)).toBe(ROLE_LINK);
+    expect(resolveDotColorIndex(ROLE_CHLOROPLAST, RACE_BACTERIA, 42, true, 7)).toBe(ROLE_CHLOROPLAST);
+    expect(resolveDotColorIndex(ROLE_TOXIN, RACE_PLANT, 42, true, 10)).toBe(ROLE_TOXIN);
+
+    // Free particles (organismId === 0) stay untinted base role colors
+    expect(resolveDotColorIndex(ROLE_MEMBRANE, RACE_PLANT, 0, true, 2)).toBe(ROLE_MEMBRANE);
+    expect(resolveDotColorIndex(ROLE_CORE, RACE_BACTERIA, 0, true, 4)).toBe(ROLE_CORE);
+
+    // Classic Physics mode (useRoles === false) uses species typeSlot
+    expect(resolveDotColorIndex(ROLE_MEMBRANE, RACE_PLANT, 0, false, 3)).toBe(3);
+  });
+});
+
+describe('computeConvexHull2D', () => {
+  const orderScratch = new Int32Array(32);
+  const outHullIdx = new Int32Array(64);
+
+  it('returns the 4 outer corners for a square containing an interior dot', () => {
+    const px = new Float32Array([0, 10, 10, 0, 5]);
+    const py = new Float32Array([0, 0, 10, 10, 5]);
+    const hLen = computeConvexHull2D(px, py, 5, orderScratch, outHullIdx);
+    expect(hLen).toBe(4);
+    const hullSet = new Set(Array.from(outHullIdx.subarray(0, hLen)));
+    expect(hullSet.has(4)).toBe(false);
+    expect(hullSet.has(0) && hullSet.has(1) && hullSet.has(2) && hullSet.has(3)).toBe(true);
+  });
+
+  it('returns 3 vertices for a triangle and 0 for collinear or <3 points', () => {
+    const triX = new Float32Array([0, 20, 8]);
+    const triY = new Float32Array([0, 0, 15]);
+    expect(computeConvexHull2D(triX, triY, 3, orderScratch, outHullIdx)).toBe(3);
+
+    const colX = new Float32Array([0, 5, 10, 15]);
+    const colY = new Float32Array([0, 5, 10, 15]);
+    expect(computeConvexHull2D(colX, colY, 4, orderScratch, outHullIdx)).toBe(0);
+
+    const twoX = new Float32Array([0, 5]);
+    const twoY = new Float32Array([0, 5]);
+    expect(computeConvexHull2D(twoX, twoY, 2, orderScratch, outHullIdx)).toBe(0);
   });
 });

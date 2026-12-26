@@ -10,13 +10,15 @@ import {
   zoomCameraAtPoint,
 } from './render/camera';
 import { WebGLRenderer } from './render/renderer';
-import { ParticleEngine } from './sim/engine';
+import { SimClient } from './sim/simClient';
 import type {
   CameraState,
   GrabState,
   HudSnapshot,
   OpticsParams,
   OrganismArchetypeId,
+  OrganismGenome,
+  SimMode,
   SimParams,
 } from './sim/types';
 import { App, type SimControllerApi } from './ui/App';
@@ -28,7 +30,7 @@ function clamp(v: number, min: number, max: number): number {
 
 export class SimController implements SimControllerApi {
   private readonly canvas: HTMLCanvasElement;
-  private readonly engine: ParticleEngine;
+  private readonly client: SimClient;
   private readonly renderer: WebGLRenderer;
   private readonly optics: OpticsParams;
   private readonly listeners = new Set<(snapshot: HudSnapshot) => void>();
@@ -69,12 +71,15 @@ export class SimController implements SimControllerApi {
     const { cssWidth, cssHeight, dpr } = this.measureViewport();
     this.cssWidth = cssWidth;
     this.cssHeight = cssHeight;
-    this.engine = new ParticleEngine();
-    const world = this.engine.getWorldSize();
-    this.camera = createDefaultCamera(world.width, world.height);
     this.optics = { ...DEFAULT_OPTICS_PARAMS };
-    this.renderer = new WebGLRenderer(canvas);
+    this.client = new SimClient(this.optics);
+    this.client.setSnapshotListener(() => {
+      if (!this.disposed) this.emitSnapshot();
+    });
 
+    const world = this.client.getWorldSize();
+    this.camera = createDefaultCamera(world.width, world.height);
+    this.renderer = new WebGLRenderer(canvas);
     this.renderer.resize(cssWidth, cssHeight, dpr);
 
     this.bindResizeHandlers();
@@ -111,13 +116,14 @@ export class SimController implements SimControllerApi {
     this.canvas.removeEventListener('contextmenu', this.handleContextMenu);
     this.canvas.removeEventListener('wheel', this.handleWheel);
     this.canvas.classList.remove('is-panning', 'is-grabbing');
-    this.engine.endGrab();
+    this.client.endGrab();
+    this.client.dispose();
     this.listeners.clear();
     this.renderer.dispose();
   }
 
   public getSnapshot(): HudSnapshot {
-    return this.engine.getSnapshot(
+    return this.client.getSnapshot(
       this.optics,
       this.fps,
       this.camera,
@@ -134,25 +140,34 @@ export class SimController implements SimControllerApi {
     };
   }
 
+  public setMode(mode: SimMode): void {
+    this.inspectedOrgId = null;
+    this.followInspected = false;
+    this.client.setMode(mode);
+    this.notifyNow();
+  }
+
   public setPaused(paused: boolean): void {
-    this.engine.updateParams({ paused });
+    this.client.updateParams({ paused });
     this.notifyNow();
   }
 
   public resetPositions(): void {
-    this.engine.resetPositions();
+    this.inspectedOrgId = null;
+    this.followInspected = false;
+    this.client.resetPositions();
     this.notifyNow();
   }
 
   public resetPhysics(): void {
-    this.engine.resetPhysicsParams();
-    const world = this.engine.getWorldSize();
+    this.client.resetPhysics();
+    const world = this.client.getWorldSize();
     const norm = normalizeCameraPosition(
       this.camera.x,
       this.camera.y,
       world.width,
       world.height,
-      this.engine.getParams().boundaryMode
+      this.client.getBoundaryMode()
     );
     this.camera = { x: norm.x, y: norm.y, zoom: this.camera.zoom };
     this.notifyNow();
@@ -160,58 +175,65 @@ export class SimController implements SimControllerApi {
 
   public resetOptics(): void {
     Object.assign(this.optics, DEFAULT_OPTICS_PARAMS);
-    this.notifyNow();
+    this.emitSnapshot();
   }
 
   public setMatrixValue(row: number, col: number, value: number): void {
-    this.engine.setMatrixValue(row, col, value);
+    this.client.setMatrixValue(row, col, value);
     this.notifyNow();
   }
 
   public randomizeMatrix(): void {
-    this.engine.randomizeMatrix();
+    this.client.randomizeMatrix();
     this.notifyNow();
   }
 
   public symmetrizeMatrix(): void {
-    this.engine.symmetrizeMatrix();
+    this.client.symmetrizeMatrix();
     this.notifyNow();
   }
 
   public zeroMatrix(): void {
-    this.engine.zeroMatrix();
+    this.client.zeroMatrix();
+    this.notifyNow();
+  }
+
+  public setRaceDiplomacy(row: number, col: number, value: number): void {
+    this.client.setRaceDiplomacy(row, col, value);
     this.notifyNow();
   }
 
   public loadPreset(presetId: string): void {
-    this.engine.loadPreset(presetId);
+    this.inspectedOrgId = null;
+    this.followInspected = false;
+    this.client.loadPreset(presetId);
     this.notifyNow();
   }
 
   public addSpecies(): void {
-    this.engine.addSpecies();
+    this.client.addSpecies();
     this.notifyNow();
   }
 
   public removeSpecies(typeIdx: number): void {
-    this.engine.removeSpecies(typeIdx);
+    this.client.removeSpecies(typeIdx);
     this.notifyNow();
   }
 
   public setTypeCount(typeIdx: number, count: number): void {
-    this.engine.setTypeCount(typeIdx, count);
+    this.client.setTypeCount(typeIdx, count);
     this.notifyNow();
   }
 
   public redistributeEvenly(): void {
-    this.engine.redistributeEvenly();
+    this.client.redistributeEvenly();
     this.notifyNow();
   }
 
   public updateParams(patch: Partial<SimParams>): void {
-    this.engine.updateParams(patch);
+    this.client.updateParams(patch);
     if (patch.boundaryMode !== undefined) {
-      const world = this.engine.getWorldSize();
+      const world = this.client.getWorldSize();
       const norm = normalizeCameraPosition(
         this.camera.x,
         this.camera.y,
@@ -226,9 +248,9 @@ export class SimController implements SimControllerApi {
 
   public resetView(): void {
     this.followInspected = false;
-    const world = this.engine.getWorldSize();
+    const world = this.client.getWorldSize();
     this.camera = createDefaultCamera(world.width, world.height);
-    this.notifyNow();
+    this.emitSnapshot();
   }
 
   public clearInspect(): void {
@@ -239,12 +261,11 @@ export class SimController implements SimControllerApi {
 
   public setFollowInspected(follow: boolean): void {
     this.followInspected = follow && this.inspectedOrgId !== null;
-    this.notifyNow();
+    this.emitSnapshot();
   }
 
   public zoomBy(factor: number): void {
-    const world = this.engine.getWorldSize();
-    const boundaryMode = this.engine.getParams().boundaryMode;
+    const world = this.client.getWorldSize();
     this.camera = zoomCameraAtPoint(
       this.camera,
       factor,
@@ -254,19 +275,30 @@ export class SimController implements SimControllerApi {
       this.cssHeight,
       world.width,
       world.height,
-      boundaryMode
+      this.client.getBoundaryMode()
     );
-    this.notifyNow();
+    this.emitSnapshot();
   }
 
   public spawnOrganism(archetype: OrganismArchetypeId): void {
     const jitterX = (Math.random() - 0.5) * 140;
     const jitterY = (Math.random() - 0.5) * 140;
-    this.engine.spawnOrganism(
-      archetype,
-      this.camera.x + jitterX,
-      this.camera.y + jitterY
-    );
+    this.client.spawnOrganism(archetype, this.camera.x + jitterX, this.camera.y + jitterY);
+    this.notifyNow();
+  }
+
+  public spawnGenome(genome: OrganismGenome, count = 1): void {
+    this.client.spawnGenome(genome, this.camera.x, this.camera.y, count);
+    this.notifyNow();
+  }
+
+  public saveCustomGenome(genome: OrganismGenome): void {
+    this.client.saveCustomGenome(genome);
+    this.notifyNow();
+  }
+
+  public deleteCustomGenome(id: string): void {
+    this.client.deleteCustomGenome(id);
     this.notifyNow();
   }
 
@@ -286,7 +318,7 @@ export class SimController implements SimControllerApi {
     if (patch.showBonds !== undefined) {
       this.optics.showBonds = patch.showBonds;
     }
-    this.notifyNow();
+    this.emitSnapshot();
   }
 
   private measureViewport(): { cssWidth: number; cssHeight: number; dpr: number } {
@@ -323,7 +355,6 @@ export class SimController implements SimControllerApi {
     const localX = e.clientX - rect.left;
     const localY = e.clientY - rect.top;
 
-    // Right / Middle button or Space+Left pans the camera
     const isPanButton =
       e.button === 1 || e.button === 2 || (e.button === 0 && this.spaceHeld);
     if (isPanButton) {
@@ -334,7 +365,6 @@ export class SimController implements SimControllerApi {
       this.lastPointerY = e.clientY;
       this.canvas.classList.add('is-panning');
     } else if (e.button === 0 || e.pointerType !== 'mouse') {
-      // Wait for <6px click (inspect organism) vs >=6px drag (3D region grab & carry)
       this.dragMode = 'left-pending';
       this.activePointerId = e.pointerId;
       this.downLocalX = localX;
@@ -349,7 +379,7 @@ export class SimController implements SimControllerApi {
       try {
         this.canvas.setPointerCapture(e.pointerId);
       } catch {
-        // Ignore capture errors on synthetic pointer events
+        // Ignore capture errors on synthetic events
       }
     }
   };
@@ -361,8 +391,8 @@ export class SimController implements SimControllerApi {
       const moved = Math.hypot(e.clientX - this.downClientX, e.clientY - this.downClientY);
       if (moved < 6) return;
 
-      const world = this.engine.getWorldSize();
-      const boundaryMode = this.engine.getParams().boundaryMode;
+      const world = this.client.getWorldSize();
+      const boundaryMode = this.client.getBoundaryMode();
       const worldPt = screenToWorld(
         this.camera,
         this.downLocalX,
@@ -377,29 +407,36 @@ export class SimController implements SimControllerApi {
       const { viewHeight } = getViewSize(this.camera.zoom, this.cssWidth, this.cssHeight);
       const radiusPx = grabRadius * (this.cssHeight / Math.max(1, viewHeight));
 
-      const result = this.engine.beginGrab(
+      this.followInspected = false;
+      this.dragMode = 'grab';
+      this.grabState = {
+        active: true,
+        count: 0,
+        screenX: this.downLocalX,
+        screenY: this.downLocalY,
+        radiusPx,
+        zNorm: this.optics.focalDepth,
+      };
+      this.canvas.classList.add('is-grabbing');
+      this.client.beginGrab(
         worldPt.x,
         worldPt.y,
         grabRadius,
-        this.optics.focalDepth
+        this.optics.focalDepth,
+        (count, zNorm) => {
+          if (this.dragMode !== 'grab') return;
+          if (count > 0) {
+            this.grabState.count = count;
+            this.grabState.zNorm = zNorm;
+            this.emitSnapshot();
+          } else {
+            this.grabState.active = false;
+            this.dragMode = 'none';
+            this.canvas.classList.remove('is-grabbing');
+            this.emitSnapshot();
+          }
+        }
       );
-      if (result.count > 0) {
-        this.followInspected = false;
-        this.dragMode = 'grab';
-        this.grabState = {
-          active: true,
-          count: result.count,
-          screenX: this.downLocalX,
-          screenY: this.downLocalY,
-          radiusPx,
-          zNorm: result.grabZNorm,
-        };
-        this.canvas.classList.add('is-grabbing');
-        this.notifyNow();
-      } else {
-        this.dragMode = 'none';
-        return;
-      }
     }
 
     if (this.dragMode === 'pan') {
@@ -409,8 +446,7 @@ export class SimController implements SimControllerApi {
       this.lastPointerY = e.clientY;
       if (dx === 0 && dy === 0) return;
 
-      const world = this.engine.getWorldSize();
-      const boundaryMode = this.engine.getParams().boundaryMode;
+      const world = this.client.getWorldSize();
       this.camera = panCameraByPixels(
         this.camera,
         dx,
@@ -419,14 +455,13 @@ export class SimController implements SimControllerApi {
         this.cssHeight,
         world.width,
         world.height,
-        boundaryMode
+        this.client.getBoundaryMode()
       );
     } else if (this.dragMode === 'grab') {
       const rect = this.canvas.getBoundingClientRect();
       const localX = e.clientX - rect.left;
       const localY = e.clientY - rect.top;
-      const world = this.engine.getWorldSize();
-      const boundaryMode = this.engine.getParams().boundaryMode;
+      const world = this.client.getWorldSize();
       const worldPt = screenToWorld(
         this.camera,
         localX,
@@ -435,9 +470,9 @@ export class SimController implements SimControllerApi {
         this.cssHeight,
         world.width,
         world.height,
-        boundaryMode
+        this.client.getBoundaryMode()
       );
-      this.engine.moveGrab(worldPt.x, worldPt.y);
+      this.client.moveGrab(worldPt.x, worldPt.y);
       this.grabState.screenX = localX;
       this.grabState.screenY = localY;
     }
@@ -446,12 +481,10 @@ export class SimController implements SimControllerApi {
   private readonly handlePointerUp = (e: PointerEvent): void => {
     if (this.activePointerId !== e.pointerId) return;
     if (this.dragMode === 'left-pending') {
-      // Short left-click selects/inspects an organism under cursor
       const rect = this.canvas.getBoundingClientRect();
       const localX = e.clientX - rect.left;
       const localY = e.clientY - rect.top;
-      const world = this.engine.getWorldSize();
-      const boundaryMode = this.engine.getParams().boundaryMode;
+      const world = this.client.getWorldSize();
       const worldPt = screenToWorld(
         this.camera,
         localX,
@@ -460,19 +493,22 @@ export class SimController implements SimControllerApi {
         this.cssHeight,
         world.width,
         world.height,
-        boundaryMode
+        this.client.getBoundaryMode()
       );
       const pickRadius = clamp(85 / Math.sqrt(this.camera.zoom), 55, 160);
-      const orgId = this.engine.pickOrganismAt(
+      this.client.pickOrganismAt(
         worldPt.x,
         worldPt.y,
         pickRadius,
-        this.optics.focalDepth
+        this.optics.focalDepth,
+        (orgId) => {
+          this.inspectedOrgId = orgId > 0 ? orgId : null;
+          if (!this.inspectedOrgId) this.followInspected = false;
+          this.notifyNow();
+        }
       );
-      this.inspectedOrgId = orgId > 0 ? orgId : null;
-      if (!this.inspectedOrgId) this.followInspected = false;
     } else if (this.dragMode === 'grab') {
-      this.engine.endGrab();
+      this.client.endGrab();
       this.grabState = {
         active: false,
         count: 0,
@@ -495,7 +531,7 @@ export class SimController implements SimControllerApi {
         // Ignore release errors
       }
     }
-    this.notifyNow();
+    this.emitSnapshot();
   };
 
   private readonly handleContextMenu = (e: MouseEvent): void => {
@@ -509,8 +545,7 @@ export class SimController implements SimControllerApi {
     const localX = e.clientX - rect.left;
     const localY = e.clientY - rect.top;
     const factor = Math.exp(-clamp(e.deltaY, -250, 250) * 0.0014);
-    const world = this.engine.getWorldSize();
-    const boundaryMode = this.engine.getParams().boundaryMode;
+    const world = this.client.getWorldSize();
     this.camera = zoomCameraAtPoint(
       this.camera,
       factor,
@@ -520,9 +555,9 @@ export class SimController implements SimControllerApi {
       this.cssHeight,
       world.width,
       world.height,
-      boundaryMode
+      this.client.getBoundaryMode()
     );
-    this.notifyNow();
+    this.emitSnapshot();
   };
 
   private readonly handleKeyDown = (e: KeyboardEvent): void => {
@@ -539,8 +574,8 @@ export class SimController implements SimControllerApi {
       this.spaceHeld = true;
       return;
     }
-    const world = this.engine.getWorldSize();
-    const boundaryMode = this.engine.getParams().boundaryMode;
+    const world = this.client.getWorldSize();
+    const boundaryMode = this.client.getBoundaryMode();
     const panPx = 90;
     if (e.key === 'r' || e.key === 'R' || e.key === '0') {
       this.resetView();
@@ -548,6 +583,20 @@ export class SimController implements SimControllerApi {
       this.zoomBy(1.2);
     } else if (e.key === '-' || e.key === '_') {
       this.zoomBy(1 / 1.2);
+    } else if (e.key === '[' || e.key === ']') {
+      const steps = [0.5, 1, 2, 4, 8];
+      const cur = this.getSnapshot().params.simSpeed;
+      let bestIdx = 1;
+      let bestDiff = Infinity;
+      for (let i = 0; i < steps.length; i++) {
+        const diff = Math.abs(steps[i] - cur);
+        if (diff < bestDiff) {
+          bestDiff = diff;
+          bestIdx = i;
+        }
+      }
+      const nextIdx = e.key === ']' ? Math.min(steps.length - 1, bestIdx + 1) : Math.max(0, bestIdx - 1);
+      this.updateParams({ simSpeed: steps[nextIdx] });
     } else if (e.key === 'w' || e.key === 'W' || e.key === 'ArrowUp') {
       this.followInspected = false;
       this.camera = panCameraByPixels(this.camera, 0, panPx, this.cssWidth, this.cssHeight, world.width, world.height, boundaryMode);
@@ -589,52 +638,105 @@ export class SimController implements SimControllerApi {
       this.fps = this.fps * 0.9 + instFps * 0.1;
     }
 
-    this.engine.step(dt);
-
-    const world = this.engine.getWorldSize();
-    const params = this.engine.getParams();
-
-    // Smooth camera follow when inspecting an organism with Follow enabled
-    if (this.followInspected && this.inspectedOrgId !== null) {
-      const info = this.engine.getInspectedOrganism(this.inspectedOrgId);
-      if (info) {
-        const lerp = 1 - Math.pow(0.002, dt);
-        const norm = normalizeCameraPosition(
-          this.camera.x + (info.centerX - this.camera.x) * lerp,
-          this.camera.y + (info.centerY - this.camera.y) * lerp,
-          world.width,
-          world.height,
-          params.boundaryMode
-        );
-        this.camera.x = norm.x;
-        this.camera.y = norm.y;
-      } else {
-        this.inspectedOrgId = null;
-        this.followInspected = false;
-      }
+    const wantSnapshot = now - this.lastHudNotifyMs >= 90;
+    if (wantSnapshot) {
+      this.lastHudNotifyMs = now;
     }
 
-    const timeSeconds = (now - this.startTimeMs) / 1000;
-    this.renderer.render(
-      this.engine.getBuffers(),
-      this.engine.getActiveCount(),
-      world.width,
-      world.height,
-      world.depth,
-      this.engine.getSpeciesSlots(),
-      this.optics,
-      timeSeconds,
-      this.camera,
-      params.boundaryMode,
-      this.cssWidth,
-      this.cssHeight,
-      this.engine.getBonds(),
-      this.engine.isGrabbing() ? this.engine.getGrabMask() : undefined,
-      params.biomesEnabled
-    );
+    this.client.step(dt, wantSnapshot, this.optics, this.inspectedOrgId);
 
-    if (now - this.lastHudNotifyMs >= 66) {
-      this.lastHudNotifyMs = now;
+    const frame = this.client.getRenderState();
+    if (frame) {
+      if (this.followInspected && this.inspectedOrgId !== null) {
+        // Compute live per-frame organism centroid straight from rendered buffers so lunging cells never lag
+        const orgIds = frame.buffers.organismId;
+        const px = frame.buffers.posX;
+        const py = frame.buffers.posY;
+        const n = frame.activeCount;
+        const targetId = this.inspectedOrgId;
+        const isWrap = frame.boundaryMode === 'wrap';
+        const W = frame.worldWidth;
+        const H = frame.worldHeight;
+        const halfW = W * 0.5;
+        const halfH = H * 0.5;
+        let refX = 0;
+        let refY = 0;
+        let sumDx = 0;
+        let sumDy = 0;
+        let hitCount = 0;
+        for (let i = 0; i < n; i++) {
+          if (orgIds[i] !== targetId) continue;
+          if (hitCount === 0) {
+            refX = px[i];
+            refY = py[i];
+          } else {
+            let dx = px[i] - refX;
+            let dy = py[i] - refY;
+            if (isWrap) {
+              if (dx > halfW) dx -= W;
+              else if (dx < -halfW) dx += W;
+              if (dy > halfH) dy -= H;
+              else if (dy < -halfH) dy += H;
+            }
+            sumDx += dx;
+            sumDy += dy;
+          }
+          hitCount++;
+        }
+        if (hitCount > 0) {
+          const cx = refX + sumDx / hitCount;
+          const cy = refY + sumDy / hitCount;
+          let cdx = cx - this.camera.x;
+          let cdy = cy - this.camera.y;
+          if (isWrap) {
+            if (cdx > halfW) cdx -= W;
+            else if (cdx < -halfW) cdx += W;
+            if (cdy > halfH) cdy -= H;
+            else if (cdy < -halfH) cdy += H;
+          }
+          const lerp = 1 - Math.exp(-16 * dt);
+          const norm = normalizeCameraPosition(
+            this.camera.x + cdx * lerp,
+            this.camera.y + cdy * lerp,
+            W,
+            H,
+            frame.boundaryMode
+          );
+          this.camera.x = norm.x;
+          this.camera.y = norm.y;
+        }
+      }
+
+      const timeSeconds = (now - this.startTimeMs) / 1000;
+      this.renderer.render(
+        frame.buffers,
+        frame.activeCount,
+        frame.worldWidth,
+        frame.worldHeight,
+        frame.worldDepth,
+        frame.speciesSlots,
+        this.optics,
+        timeSeconds,
+        this.camera,
+        frame.boundaryMode,
+        this.cssWidth,
+        this.cssHeight,
+        frame.bonds,
+        frame.grabMask,
+        frame.biomesEnabled,
+        frame.bioEnabled,
+        {
+          temperature: frame.temperature,
+          lightExposure: frame.lightExposure,
+          toxicity: frame.toxicity,
+          obstaclesEnabled: frame.obstaclesEnabled,
+        },
+        frame.biteBursts,
+        frame.biteBurstCount
+      );
+    }
+
+    if (wantSnapshot && !this.client.usingWorker) {
       this.emitSnapshot();
     }
 
@@ -643,7 +745,11 @@ export class SimController implements SimControllerApi {
 
   private notifyNow(): void {
     this.lastHudNotifyMs = performance.now();
-    this.emitSnapshot();
+    if (this.client.usingWorker) {
+      this.client.requestSnapshot(this.optics, this.inspectedOrgId);
+    } else {
+      this.emitSnapshot();
+    }
   }
 
   private emitSnapshot(): void {
@@ -668,7 +774,7 @@ function renderWebGLFallback(hudRoot: HTMLElement, reason: string): void {
         createElement(
           'p',
           null,
-          `ParticleLab requires a browser and GPU environment with WebGL2 enabled to render the 3D microscopic fluid simulation. (${reason})`
+          `ParticleLab requires a browser and GPU environment with WebGL2 enabled to render the 3D particle simulation. (${reason})`
         )
       )
     )

@@ -14,6 +14,6 @@ void main() {
   float fog = 0.65 * (1.0 - smoothstep(0.0, uFocalDepth + 0.05, z));
   float nearFade = 1.0 - 0.35 * smoothstep(uFocalDepth + 0.12, 1.0, z);
   vec3 col = mix(vColor, uBgBase, fog);
-  float alpha = 0.32 * (1.0 - fog * 0.65) * nearFade;
+  float alpha = 0.48 * (1.0 - fog * 0.65) * nearFade;
   fragColor = vec4(col * alpha, alpha);
 }

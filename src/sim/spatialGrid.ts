@@ -5,6 +5,8 @@ const INITIAL_CELL_CAPACITY = 32768;
 export class SpatialGrid {
   public cellHead: Int32Array;
   public readonly particleNext: Int32Array;
+  public readonly activeCells: Int32Array;
+  public activeCellCount = 0;
 
   public nx = 1;
   public ny = 1;
@@ -19,6 +21,7 @@ export class SpatialGrid {
     this.cellHead.fill(-1);
     this.particleNext = new Int32Array(MAX_PARTICLES);
     this.particleNext.fill(-1);
+    this.activeCells = new Int32Array(MAX_PARTICLES);
   }
 
   public build(
@@ -58,9 +61,18 @@ export class SpatialGrid {
         nextCap *= 2;
       }
       this.cellHead = new Int32Array(nextCap);
+      this.cellHead.fill(-1);
+      this.activeCellCount = 0;
+    } else {
+      // Clear only previously occupied cells: O(activeCellCount) instead of O(totalCells)
+      const prevActive = this.activeCellCount;
+      const cellHead = this.cellHead;
+      const activeCells = this.activeCells;
+      for (let k = 0; k < prevActive; k++) {
+        cellHead[activeCells[k]] = -1;
+      }
+      this.activeCellCount = 0;
     }
-
-    this.cellHead.fill(-1, 0, totalCells);
 
     const invSizeX = 1 / this.cellSizeX;
     const invSizeY = 1 / this.cellSizeY;
@@ -75,6 +87,8 @@ export class SpatialGrid {
 
     const cellHead = this.cellHead;
     const particleNext = this.particleNext;
+    const activeCells = this.activeCells;
+    let activeCellCount = 0;
 
     for (let i = 0; i < activeCount; i++) {
       let cx = Math.floor(posX[i] * invSizeX);
@@ -90,8 +104,14 @@ export class SpatialGrid {
       else if (cz > maxCz) cz = maxCz;
 
       const cellIdx = cx + cy * nx + cz * nxy;
-      particleNext[i] = cellHead[cellIdx];
+      const prevHead = cellHead[cellIdx];
+      if (prevHead === -1) {
+        activeCells[activeCellCount++] = cellIdx;
+      }
+      particleNext[i] = prevHead;
       cellHead[cellIdx] = i;
     }
+
+    this.activeCellCount = activeCellCount;
   }
 }

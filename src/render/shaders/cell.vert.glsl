@@ -12,7 +12,6 @@ uniform vec2 uCamPos;
 uniform vec2 uViewSize;
 uniform float uIsWrap;
 uniform float uCellRadius;
-uniform float uMinDotRadius;
 
 out vec2 vUV;
 out float vDepthNorm;
@@ -22,7 +21,7 @@ out float vHighlight;
 void main() {
   float z = clamp(aPosition.z / max(uWorldDepth, 1e-5), 0.0, 1.0);
   float scale = 0.45 + 1.40 * pow(max(z, 1e-6), 1.15);
-  float worldRadius = max(uCellRadius * scale, uMinDotRadius);
+  float worldRadius = uCellRadius * scale;
   float halfExtent = worldRadius * 1.65;
 
   vec2 safeWorld = max(uWorldSize, vec2(1.0));
@@ -41,5 +40,5 @@ void main() {
   vUV = aQuadPos * 1.65;
   vDepthNorm = z;
   vType = aType;
-  vHighlight = clamp(aHighlight, 0.0, 1.0);
+  vHighlight = clamp(aHighlight, 0.0, 2.0);
 }

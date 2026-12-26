@@ -4,6 +4,10 @@ export interface SpawnRecipe {
   swimmers: number;
   predators: number;
   producers: number;
+  kelp: number;
+  corals: number;
+  archons: number;
+  fungi: number;
   worms: number;
   reefs: number;
   nutrientClouds: number;
@@ -22,14 +26,25 @@ export interface PresetDefinition {
   paramsOverride?: Partial<
     Pick<
       SimParams,
-      'rMax' | 'forceStrength' | 'beta' | 'viscosity' | 'depthRatio' | 'biomesEnabled' | 'currentStrength'
+      | 'rMax'
+      | 'forceStrength'
+      | 'beta'
+      | 'viscosity'
+      | 'depthRatio'
+      | 'biomesEnabled'
+      | 'obstaclesEnabled'
+      | 'seasonsEnabled'
+      | 'currentStrength'
+      | 'mutationRate'
+      | 'carryingCapacity'
     >
   >;
 }
 
 export const DEFAULT_SIM_PARAMS: SimParams = {
   numTypes: 8,
-  totalParticles: 3600,
+  totalParticles: 5000,
+  carryingCapacity: 5500,
   forceStrength: 900,
   rMax: 140,
   beta: 0.24,
@@ -38,7 +53,15 @@ export const DEFAULT_SIM_PARAMS: SimParams = {
   depthRatio: 1.8,
   bioEnabled: true,
   biomesEnabled: true,
+  obstaclesEnabled: true,
+  seasonsEnabled: true,
   currentStrength: 1.0,
+  mutationRate: 0.35,
+  temperature: 25,
+  lightExposure: 1.0,
+  nutrientRichness: 1.0,
+  toxicity: 0.0,
+  simSpeed: 1.0,
   paused: false,
 };
 
@@ -50,36 +73,40 @@ export const DEFAULT_OPTICS_PARAMS: OpticsParams = {
   showBonds: true,
 };
 
-// Lively 8-role matrix:
-// 0 Muscle, 1 Mouth, 2 Membrane, 3 Sensor, 4 Core, 5 Nutrient, 6 Armor, 7 Emitter
+// Lively 8-role base matrix:
+// 0 Muscle, 1 Mouth, 2 Membrane, 3 Sensor, 4 Core, 5 Nutrient, 6 Armor, 7 Chloroplast/Emitter
 const ECO_MATRIX: number[][] = [
-  // Msc   Mth   Mem   Sns   Cor   Nut   Arm   Emt
-  [ 0.08,  0.00,  0.08,  0.00,  0.00,  0.10, -0.05,  0.00], // Muscle
-  [ 0.00, -0.12,  0.08,  0.00,  0.35,  0.75, -0.55,  0.18], // Mouth actively seeks nutrient/core, avoids armor
-  [ 0.00, -0.08,  0.10,  0.00,  0.08,  0.05,  0.05,  0.04], // Membrane
-  [ 0.00, -0.10,  0.00,  0.06,  0.10,  0.55, -0.08,  0.25], // Sensor steers toward food/emitters
-  [ 0.00, -0.10,  0.06,  0.00,  0.08,  0.22,  0.06,  0.08], // Core
-  [ 0.00, -0.10,  0.00,  0.00,  0.00,  0.18,  0.00,  0.08], // Nutrient gently clumps
-  [-0.08, -0.60,  0.06,  0.00,  0.06,  0.00,  0.10,  0.00], // Armor strongly repels mouths
-  [ 0.00, -0.15,  0.04,  0.00,  0.06,  0.12,  0.00,  0.12], // Emitter
+  // Msc   Mth   Mem   Sns   Cor   Nut   Arm   Chl
+  [ 0.00,  0.00,  0.04,  0.00,  0.00,  0.10, -0.05,  0.00], // Muscle
+  [ 0.00, -0.14,  0.20,  0.00,  0.55,  0.55, -0.55,  0.32], // Mouth seeks prey/core/chloroplast, avoids armor
+  [ 0.00, -0.08, -0.06,  0.00,  0.02,  0.05,  0.02,  0.00], // Membrane keeps personal space
+  [ 0.00, -0.10,  0.00,  0.00,  0.08,  0.48, -0.08,  0.25], // Sensor steers toward food/producers
+  [ 0.00, -0.10,  0.02,  0.00, -0.04,  0.18,  0.02,  0.02], // Core keeps gentle personal space
+  [ 0.00, -0.10,  0.00,  0.00,  0.00,  0.04,  0.00,  0.00], // Nutrient gently disperses instead of clumping on Plants
+  [-0.08, -0.60,  0.02,  0.00,  0.02,  0.00, -0.04,  0.00], // Armor strongly repels mouths
+  [ 0.00, -0.18,  0.00,  0.00,  0.02,  0.08,  0.00, -0.05], // Chloroplast/Emitter spaces out
 ];
 
 export const PRESETS: readonly PresetDefinition[] = [
   {
     id: 'ecosystem',
     name: 'Living Ecosystem',
-    description: 'Bonded swimmers, worms, producers, reefs, and predators amid food clouds.',
+    description: 'All 4 races (Plants, Archaea, Fungi, Bacteria) evolving with genomes across biomes.',
     numTypes: 8,
     bioEnabled: true,
     spawnRecipe: {
-      swimmers: 55,
-      predators: 18,
-      producers: 45,
+      swimmers: 62,
+      predators: 34,
+      producers: 36,
+      kelp: 30,
+      corals: 20,
+      archons: 34,
+      fungi: 38,
       worms: 24,
-      reefs: 14,
-      nutrientClouds: 36,
-      particlesPerCloud: 28,
-      ambientRogues: 950,
+      reefs: 16,
+      nutrientClouds: 18,
+      particlesPerCloud: 22,
+      ambientRogues: 380,
     },
     matrix: ECO_MATRIX,
     paramsOverride: {
@@ -89,24 +116,30 @@ export const PRESETS: readonly PresetDefinition[] = [
       viscosity: 0.38,
       depthRatio: 1.8,
       biomesEnabled: true,
+      obstaclesEnabled: true,
       currentStrength: 1.0,
+      mutationRate: 0.35,
     },
   },
   {
     id: 'predator-prey',
     name: 'Hunters & Grazers',
-    description: 'Agile swimmer schools hunted by armored predator packs around nutrient clouds.',
+    description: 'Bacteria packs hunt evolving swimmers while Plants and Fungi recycle biomass.',
     numTypes: 8,
     bioEnabled: true,
     spawnRecipe: {
-      swimmers: 75,
-      predators: 28,
-      producers: 22,
-      worms: 14,
+      swimmers: 84,
+      predators: 48,
+      producers: 26,
+      kelp: 18,
+      corals: 10,
+      archons: 20,
+      fungi: 26,
+      worms: 18,
       reefs: 8,
-      nutrientClouds: 38,
-      particlesPerCloud: 26,
-      ambientRogues: 900,
+      nutrientClouds: 16,
+      particlesPerCloud: 20,
+      ambientRogues: 320,
     },
     matrix: ECO_MATRIX,
     paramsOverride: {
@@ -116,24 +149,30 @@ export const PRESETS: readonly PresetDefinition[] = [
       viscosity: 0.36,
       depthRatio: 1.8,
       biomesEnabled: true,
+      obstaclesEnabled: true,
       currentStrength: 0.9,
+      mutationRate: 0.4,
     },
   },
   {
     id: 'coral-reef',
     name: 'Armored Reef',
-    description: 'Dense producer rosettes and armored reefs feeding grazing worms and swimmers.',
+    description: 'Dense Plant reefs, Archaea vents, and Fungi networks feeding grazing worms.',
     numTypes: 8,
     bioEnabled: true,
     spawnRecipe: {
-      swimmers: 36,
-      predators: 10,
-      producers: 65,
-      worms: 28,
-      reefs: 24,
-      nutrientClouds: 30,
-      particlesPerCloud: 26,
-      ambientRogues: 850,
+      swimmers: 40,
+      predators: 22,
+      producers: 52,
+      kelp: 44,
+      corals: 34,
+      archons: 38,
+      fungi: 38,
+      worms: 24,
+      reefs: 22,
+      nutrientClouds: 16,
+      particlesPerCloud: 20,
+      ambientRogues: 340,
     },
     matrix: ECO_MATRIX,
     paramsOverride: {
@@ -143,13 +182,15 @@ export const PRESETS: readonly PresetDefinition[] = [
       viscosity: 0.44,
       depthRatio: 1.8,
       biomesEnabled: true,
+      obstaclesEnabled: true,
       currentStrength: 1.15,
+      mutationRate: 0.3,
     },
   },
   {
     id: 'symbiosis',
     name: 'Symbiosis (Physics)',
-    description: 'Pure physics Particle Life: mutualistic attract/repel cycles in clusters.',
+    description: 'Classic Particle Life: mutualistic attract/repel cycles in clusters.',
     numTypes: 5,
     bioEnabled: false,
     matrix: [
@@ -166,13 +207,16 @@ export const PRESETS: readonly PresetDefinition[] = [
       viscosity: 0.42,
       depthRatio: 2.0,
       biomesEnabled: false,
+      obstaclesEnabled: false,
+      seasonsEnabled: false,
       currentStrength: 0.0,
+      mutationRate: 0.0,
     },
   },
   {
     id: 'micro-swarm',
     name: 'Micro-Swarm (Physics)',
-    description: 'Pure physics 6-species swirling streams spawned in tight cohesive clusters.',
+    description: 'Classic Particle Life: 6-species swirling streams spawned in tight clusters.',
     numTypes: 6,
     bioEnabled: false,
     matrix: [
@@ -190,7 +234,10 @@ export const PRESETS: readonly PresetDefinition[] = [
       viscosity: 0.30,
       depthRatio: 2.0,
       biomesEnabled: false,
+      obstaclesEnabled: false,
+      seasonsEnabled: false,
       currentStrength: 0.0,
+      mutationRate: 0.0,
     },
   },
 ];

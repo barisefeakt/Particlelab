@@ -298,12 +298,27 @@ describe('Option B: Hybrid Bonded / Functional Particle Organisms', () => {
     expect(buffers.energy[preyCoreIdx]).toBeLessThan(1.0);
     expect(buffers.energy[mouthIdx]).toBeGreaterThan(0.5);
 
-    // 2. Armor pushes attacker mouth away (-X when armor is at +X)
-    buffers.posX[armorIdx] = buffers.posX[mouthIdx] + 28;
-    buffers.posY[armorIdx] = buffers.posY[mouthIdx];
-    buffers.posZ[armorIdx] = buffers.posZ[mouthIdx];
-    buffers.velX[mouthIdx] = 0;
-    engine.step(0.02);
-    expect(buffers.velX[mouthIdx]).toBeLessThan(0);
+    // 2. Armor pushes attacker mouth away (-X when armor is at +X) in an isolated arena
+    const armorEngine = new ParticleEngine(6000, 4000);
+    armorEngine.loadPreset('ecosystem');
+    armorEngine.setTotalParticles(1);
+    armorEngine.clearBonds();
+    const attacker2 = armorEngine.spawnOrganism('predator', 2000, 2000, 135);
+    const armor2 = armorEngine.spawnOrganism('reef', 2600, 2000, 135);
+    const ab = armorEngine.getBuffers();
+    let m2 = -1;
+    let a2 = -1;
+    for (let i = 0; i < armorEngine.getActiveCount(); i++) {
+      if (m2 < 0 && ab.organismId[i] === attacker2 && ab.type[i] === ROLE_MOUTH) m2 = i;
+      if (a2 < 0 && ab.organismId[i] === armor2 && ab.type[i] === ROLE_ARMOR) a2 = i;
+    }
+    expect(m2).toBeGreaterThanOrEqual(0);
+    expect(a2).toBeGreaterThanOrEqual(0);
+    ab.posX[a2] = ab.posX[m2] + 28;
+    ab.posY[a2] = ab.posY[m2];
+    ab.posZ[a2] = ab.posZ[m2];
+    ab.velX[m2] = 0;
+    armorEngine.step(0.02);
+    expect(ab.velX[m2]).toBeLessThan(0);
   });
 });

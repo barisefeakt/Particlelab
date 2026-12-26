@@ -10,7 +10,7 @@ uniform float uFocalDepth;
 uniform float uFgTransparency;
 uniform float uDepthBlurIntensity;
 uniform vec3 uBgBase;
-uniform vec3 uMembraneColors[8];
+uniform vec3 uMembraneColors[21];
 
 out vec4 fragColor;
 
@@ -35,18 +35,23 @@ void main() {
     0.96
   );
 
-  int idx = clamp(int(floor(vType + 0.5)), 0, 7);
+  int idx = clamp(int(floor(vType + 0.5)), 0, 20);
   vec3 dotCol = mix(uMembraneColors[idx], uBgBase, fog);
 
   // Crisp direct circular dot (outer glow halo removed; full vivid color restored)
-  float dotInner = max(0.0, 0.92 - edgeSoft);
-  float dotOuter = max(dotInner + 1e-4, 0.92 + edgeSoft);
+  float aaSoft = max(edgeSoft, fwidth(distRaw) * 0.75);
+  float dotInner = max(0.0, 0.92 - aaSoft);
+  float dotOuter = max(dotInner + 1e-4, 0.92 + aaSoft);
   float dotCov = 1.0 - smoothstep(dotInner, dotOuter, distRaw);
   float centerLift = (1.0 - smoothstep(0.0, 0.72, distRaw)) * 0.12 * (1.0 - fog);
   vec3 finalDotCol = mix(dotCol, vec3(1.0), centerLift);
 
-  // Subtle crisp rim highlight when actively grabbed by left-click drag
-  if (vHighlight > 0.5) {
+  // Full-dot bite flash (vHighlight > 1.5) or subtle grab rim (vHighlight > 0.5)
+  if (vHighlight > 1.5) {
+    vec3 flashCol = mix(vec3(1.0, 0.96, 0.82), vec3(1.0, 0.24, 0.38), smoothstep(0.20, 0.92, distRaw));
+    finalDotCol = mix(finalDotCol, flashCol, 0.92);
+    alphaShell = max(alphaShell, 0.96);
+  } else if (vHighlight > 0.5) {
     float rim = smoothstep(0.66, 0.92, distRaw);
     finalDotCol = mix(finalDotCol, vec3(1.0), rim * 0.55);
   }
