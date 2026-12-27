@@ -21,15 +21,38 @@ import {
   encodeGenomeShareCode,
 } from '../platform/storage';
 import { ROLE_DESCRIPTIONS } from '../sim/organisms';
-import { isRoleFunctionalForRace, RACES } from '../sim/races';
 import {
+  countSymbiontBits,
+  getExclusiveRoleBit,
+  isRoleFunctionalForOrganism,
+  isRoleFunctionalForRace,
+  RACES,
+} from '../sim/races';
+import {
+  type ColonyPattern,
   type GenomeEdge,
+  type GenomeTraits,
   type OrganismGenome,
   type RaceId,
+  ROLE_CHEMOSYNTH,
+  ROLE_CHLOROPLAST,
   ROLE_CORE,
+  ROLE_HYPHA,
   ROLE_MEMBRANE,
+  ROLE_SYNAPSE,
+  ROLE_TOXIN,
+  ROLE_VACUOLE,
 } from '../sim/types';
 import { InfoTip } from './InfoTip';
+
+const SYMBIONT_ROLES = [
+  ROLE_CHLOROPLAST,
+  ROLE_CHEMOSYNTH,
+  ROLE_HYPHA,
+  ROLE_TOXIN,
+  ROLE_VACUOLE,
+  ROLE_SYNAPSE,
+] as const;
 
 export interface CellDesignerModalProps {
   initialGenome: OrganismGenome | null;
@@ -116,6 +139,13 @@ export const CellDesignerModal: React.FC<CellDesignerModalProps> = ({
   const [hoveredNodeIdx, setHoveredNodeIdx] = useState<number | null>(null);
   const [statusMsg, setStatusMsg] = useState<string>('');
   const [importCode, setImportCode] = useState<string>('');
+  const [openGeneGroup, setOpenGeneGroup] = useState<{
+    physio: boolean;
+    brain: boolean;
+    colony: boolean;
+  }>({ physio: false, brain: false, colony: false });
+  const toggleGeneGroup = (key: 'physio' | 'brain' | 'colony') =>
+    setOpenGeneGroup((prev) => ({ ...prev, [key]: !prev[key] }));
 
   const initialFit = useMemo(() => computeFitViewport(genome), []); // eslint-disable-line react-hooks/exhaustive-deps
   const [viewZoom, setViewZoom] = useState<number>(initialFit.zoom);
@@ -163,11 +193,28 @@ export const CellDesignerModal: React.FC<CellDesignerModalProps> = ({
 
   const validation = useMemo(() => validateGenome(genome), [genome]);
   const metab = useMemo(
-    () => computeGenomeMetabolism(genome.nodes, genome.traits),
-    [genome.nodes, genome.traits]
+    () => computeGenomeMetabolism(genome.nodes, genome.traits, genome.symbiontMask ?? 0),
+    [genome.nodes, genome.traits, genome.symbiontMask]
   );
 
-  const selectedIsForeign = !isRoleFunctionalForRace(selectedRole, genome.race);
+  const selectedIsForeign = !isRoleFunctionalForOrganism(
+    selectedRole,
+    genome.race,
+    genome.symbiontMask ?? 0
+  );
+
+  const updateTrait = (patch: Partial<GenomeTraits>) => {
+    setGenome((prev) => {
+      const nextTraits = { ...prev.traits, ...patch };
+      return {
+        ...prev,
+        traits: {
+          ...nextTraits,
+          metabolismMul: computeGenomeMetabolism(prev.nodes, nextTraits, prev.symbiontMask ?? 0),
+        },
+      };
+    });
+  };
 
   const loadTemplate = (tpl: OrganismGenome) => {
     const c = cloneGenome(tpl);
@@ -646,7 +693,7 @@ export const CellDesignerModal: React.FC<CellDesignerModalProps> = ({
                   : baseColor;
                 const isSelected = bondStart === idx;
                 const isHover = hoveredNodeIdx === idx;
-                const foreign = !isRoleFunctionalForRace(n.role, genome.race);
+                const foreign = !isRoleFunctionalForOrganism(n.role, genome.race, genome.symbiontMask ?? 0);
                 return (
                   <g
                     key={`n-${idx}`}
@@ -671,7 +718,7 @@ export const CellDesignerModal: React.FC<CellDesignerModalProps> = ({
               {hoveredNodeIdx !== null && genome.nodes[hoveredNodeIdx] && (() => {
                 const hn = genome.nodes[hoveredNodeIdx];
                 const entry = ROLE_PALETTE[hn.role];
-                const foreign = !isRoleFunctionalForRace(hn.role, genome.race);
+                const foreign = !isRoleFunctionalForOrganism(hn.role, genome.race, genome.symbiontMask ?? 0);
                 const labelText = `${entry?.name ?? 'Dot'}${foreign ? ' *' : ''}`;
                 const boxW = Math.max(66, labelText.length * 6.8 + 24);
                 const boxH = 21;
@@ -775,7 +822,7 @@ export const CellDesignerModal: React.FC<CellDesignerModalProps> = ({
             <div className="role-palette-grid">
               {PLACEABLE_ROLES.map((rId) => {
                 const entry = ROLE_PALETTE[rId];
-                const foreign = !isRoleFunctionalForRace(rId, genome.race);
+                const foreign = !isRoleFunctionalForOrganism(rId, genome.race, genome.symbiontMask ?? 0);
                 return (
                   <button
                     key={rId}
@@ -813,236 +860,441 @@ export const CellDesignerModal: React.FC<CellDesignerModalProps> = ({
               </p>
             )}
 
-            <div className="slider-list">
-              <div className="slider-field">
-                <div className="slider-label-row">
-                  <span className="slider-label">Z-Layer Offset</span>
-                  <span className="slider-value">{zLayer}</span>
-                </div>
-                <input
-                  type="range"
-                  className="slider-input"
-                  min={-14}
-                  max={14}
-                  step={1}
-                  value={zLayer}
-                  onChange={(e) => setZLayer(parseInt(e.target.value, 10))}
-                />
+            <div className="slider-field">
+              <div className="slider-label-row">
+                <span className="slider-label">Z-Layer Offset</span>
+                <span className="slider-value">{zLayer}</span>
               </div>
-
-              <div className="slider-field">
-                <div className="slider-label-row">
-                  <span className="slider-label">Thrust Power</span>
-                  <span className="slider-value">{genome.traits.thrustMul.toFixed(2)}&times;</span>
-                </div>
-                <input
-                  type="range"
-                  className="slider-input"
-                  min={0.4}
-                  max={2.0}
-                  step={0.05}
-                  value={genome.traits.thrustMul}
-                  onChange={(e) =>
-                    setGenome((prev) => ({
-                      ...prev,
-                      traits: { ...prev.traits, thrustMul: parseFloat(e.target.value) },
-                    }))
-                  }
-                />
-              </div>
-
-              <div className="slider-field">
-                <div className="slider-label-row">
-                  <span className="slider-label">Wave Speed</span>
-                  <span className="slider-value">{genome.traits.waveFreqMul.toFixed(2)}&times;</span>
-                </div>
-                <input
-                  type="range"
-                  className="slider-input"
-                  min={0.5}
-                  max={2.0}
-                  step={0.05}
-                  value={genome.traits.waveFreqMul}
-                  onChange={(e) =>
-                    setGenome((prev) => ({
-                      ...prev,
-                      traits: { ...prev.traits, waveFreqMul: parseFloat(e.target.value) },
-                    }))
-                  }
-                />
-              </div>
-
-              <div className="slider-field">
-                <div className="slider-label-row">
-                  <span className="slider-label">Bud Threshold</span>
-                  <span className="slider-value">{genome.traits.budThreshold.toFixed(2)}</span>
-                </div>
-                <input
-                  type="range"
-                  className="slider-input"
-                  min={1.05}
-                  max={1.85}
-                  step={0.02}
-                  value={genome.traits.budThreshold}
-                  onChange={(e) =>
-                    setGenome((prev) => ({
-                      ...prev,
-                      traits: { ...prev.traits, budThreshold: parseFloat(e.target.value) },
-                    }))
-                  }
-                />
-              </div>
-
-              <div className="slider-field">
-                <div className="slider-label-row">
-                  <span className="slider-label">Bond Stiffness</span>
-                  <span className="slider-value">{Math.round(genome.traits.stiffnessBase)}</span>
-                </div>
-                <input
-                  type="range"
-                  className="slider-input"
-                  min={280}
-                  max={620}
-                  step={10}
-                  value={genome.traits.stiffnessBase}
-                  onChange={(e) =>
-                    setGenome((prev) => ({
-                      ...prev,
-                      traits: { ...prev.traits, stiffnessBase: parseFloat(e.target.value) },
-                    }))
-                  }
-                />
-              </div>
-
-              <div className="slider-field">
-                <div className="slider-label-row">
-                  <span className="slider-label">Preferred Temp</span>
-                  <span className="slider-value">{Math.round(resolveGenomeOptTemp(genome))}&deg;C</span>
-                </div>
-                <input
-                  type="range"
-                  className="slider-input"
-                  min={0}
-                  max={75}
-                  step={1}
-                  value={resolveGenomeOptTemp(genome)}
-                  onChange={(e) => {
-                    const ot = parseFloat(e.target.value);
-                    setGenome((prev) => {
-                      const nextTraits = { ...prev.traits, optTemp: ot };
-                      return {
-                        ...prev,
-                        traits: {
-                          ...nextTraits,
-                          metabolismMul: computeGenomeMetabolism(prev.nodes, nextTraits, prev.symbiontMask ?? 0),
-                        },
-                      };
-                    });
-                  }}
-                />
-              </div>
-
-              <div className="slider-field">
-                <div className="slider-label-row">
-                  <span className="slider-label">Toxin Resistance</span>
-                  <span className="slider-value">{Math.round(resolveGenomeToxResist(genome) * 100)}%</span>
-                </div>
-                <input
-                  type="range"
-                  className="slider-input"
-                  min={0}
-                  max={0.9}
-                  step={0.02}
-                  value={resolveGenomeToxResist(genome)}
-                  onChange={(e) => {
-                    const tr = parseFloat(e.target.value);
-                    setGenome((prev) => {
-                      const nextTraits = { ...prev.traits, toxResist: tr };
-                      return {
-                        ...prev,
-                        traits: {
-                          ...nextTraits,
-                          metabolismMul: computeGenomeMetabolism(prev.nodes, nextTraits, prev.symbiontMask ?? 0),
-                        },
-                      };
-                    });
-                  }}
-                />
-              </div>
-
-              {(() => {
-                const brain = resolveGenomeBrain(genome);
-                const updateBrain = (k: keyof typeof brain, v: number) =>
-                  setGenome((prev) => ({
-                    ...prev,
-                    brain: { ...resolveGenomeBrain(prev), [k]: v },
-                  }));
-                return (
-                  <>
-                    <div className="slider-field">
-                      <div className="slider-label-row">
-                        <span className="slider-label">Hunt vs Avoid Prey</span>
-                        <span className="slider-value">{brain.preyWeight.toFixed(2)}</span>
-                      </div>
-                      <input
-                        type="range"
-                        className="slider-input"
-                        min={-1.5}
-                        max={1.5}
-                        step={0.05}
-                        value={brain.preyWeight}
-                        onChange={(e) => updateBrain('preyWeight', parseFloat(e.target.value))}
-                      />
-                    </div>
-                    <div className="slider-field">
-                      <div className="slider-label-row">
-                        <span className="slider-label">Bold vs Flee Threats</span>
-                        <span className="slider-value">{brain.threatWeight.toFixed(2)}</span>
-                      </div>
-                      <input
-                        type="range"
-                        className="slider-input"
-                        min={-1.5}
-                        max={1.5}
-                        step={0.05}
-                        value={brain.threatWeight}
-                        onChange={(e) => updateBrain('threatWeight', parseFloat(e.target.value))}
-                      />
-                    </div>
-                    <div className="slider-field">
-                      <div className="slider-label-row">
-                        <span className="slider-label">School vs Solo Kin</span>
-                        <span className="slider-value">{brain.trailWeight.toFixed(2)}</span>
-                      </div>
-                      <input
-                        type="range"
-                        className="slider-input"
-                        min={-1.5}
-                        max={1.5}
-                        step={0.05}
-                        value={brain.trailWeight}
-                        onChange={(e) => updateBrain('trailWeight', parseFloat(e.target.value))}
-                      />
-                    </div>
-                    <div className="slider-field">
-                      <div className="slider-label-row">
-                        <span className="slider-label">Cave Wall vs Open Sea</span>
-                        <span className="slider-value">{brain.wallWeight.toFixed(2)}</span>
-                      </div>
-                      <input
-                        type="range"
-                        className="slider-input"
-                        min={-1.5}
-                        max={1.5}
-                        step={0.05}
-                        value={brain.wallWeight}
-                        onChange={(e) => updateBrain('wallWeight', parseFloat(e.target.value))}
-                      />
-                    </div>
-                  </>
-                );
-              })()}
+              <input
+                type="range"
+                className="slider-input"
+                min={-14}
+                max={14}
+                step={1}
+                value={zLayer}
+                onChange={(e) => setZLayer(parseInt(e.target.value, 10))}
+              />
             </div>
+
+            {(() => {
+              const brain = resolveGenomeBrain(genome);
+              const updateBrain = (k: keyof typeof brain, v: number) =>
+                setGenome((prev) => ({
+                  ...prev,
+                  brain: { ...resolveGenomeBrain(prev), [k]: v },
+                }));
+              const pat: ColonyPattern = genome.colonyPattern ?? 'none';
+              const patLabel =
+                pat === 'chain' ? 'Chain' : pat === 'branch' ? 'Branch' : pat === 'ring' ? 'Ring' : 'None';
+              const symMask = genome.symbiontMask ?? 0;
+              const symCount = countSymbiontBits(symMask);
+              const optTemp = resolveGenomeOptTemp(genome);
+              const toxRes = resolveGenomeToxResist(genome);
+              const viralRes = genome.traits.viralResist ?? 0.15;
+
+              return (
+                <>
+                  {/* Group 1: Physiology & Climate */}
+                  <div className={`accordion-group${openGeneGroup.physio ? ' is-open' : ''}`}>
+                    <button
+                      type="button"
+                      className="accordion-trigger"
+                      aria-expanded={openGeneGroup.physio}
+                      onClick={() => toggleGeneGroup('physio')}
+                    >
+                      <span className="accordion-title">Physiology &amp; Climate</span>
+                      <span className="accordion-meta">
+                        <span className="accordion-summary">
+                          {Math.round(optTemp)}&deg;C &middot; {Math.round(toxRes * 100)}% tox
+                        </span>
+                        <span className="accordion-chevron" aria-hidden="true">
+                          {openGeneGroup.physio ? '▾' : '▸'}
+                        </span>
+                      </span>
+                    </button>
+                    {openGeneGroup.physio && (
+                      <div className="accordion-body">
+                        <div className="slider-list">
+                          <div className="slider-field">
+                            <div className="slider-label-row">
+                              <span className="slider-label">Thrust Power</span>
+                              <span className="slider-value">{genome.traits.thrustMul.toFixed(2)}&times;</span>
+                            </div>
+                            <input
+                              type="range"
+                              className="slider-input"
+                              min={0.4}
+                              max={2.0}
+                              step={0.05}
+                              value={genome.traits.thrustMul}
+                              onChange={(e) => updateTrait({ thrustMul: parseFloat(e.target.value) })}
+                            />
+                          </div>
+                          <div className="slider-field">
+                            <div className="slider-label-row">
+                              <span className="slider-label">Wave Speed</span>
+                              <span className="slider-value">{genome.traits.waveFreqMul.toFixed(2)}&times;</span>
+                            </div>
+                            <input
+                              type="range"
+                              className="slider-input"
+                              min={0.5}
+                              max={2.0}
+                              step={0.05}
+                              value={genome.traits.waveFreqMul}
+                              onChange={(e) => updateTrait({ waveFreqMul: parseFloat(e.target.value) })}
+                            />
+                          </div>
+                          <div className="slider-field">
+                            <div className="slider-label-row">
+                              <span className="slider-label">Bud Threshold</span>
+                              <span className="slider-value">{genome.traits.budThreshold.toFixed(2)}</span>
+                            </div>
+                            <input
+                              type="range"
+                              className="slider-input"
+                              min={1.05}
+                              max={1.85}
+                              step={0.02}
+                              value={genome.traits.budThreshold}
+                              onChange={(e) => updateTrait({ budThreshold: parseFloat(e.target.value) })}
+                            />
+                          </div>
+                          <div className="slider-field">
+                            <div className="slider-label-row">
+                              <span className="slider-label">Sensor Range</span>
+                              <span className="slider-value">{genome.traits.sensorRangeMul.toFixed(2)}&times;</span>
+                            </div>
+                            <input
+                              type="range"
+                              className="slider-input"
+                              min={0.6}
+                              max={1.8}
+                              step={0.05}
+                              value={genome.traits.sensorRangeMul}
+                              onChange={(e) => updateTrait({ sensorRangeMul: parseFloat(e.target.value) })}
+                            />
+                          </div>
+                          <div className="slider-field">
+                            <div className="slider-label-row">
+                              <span className="slider-label">Bond Stiffness</span>
+                              <span className="slider-value">{Math.round(genome.traits.stiffnessBase)}</span>
+                            </div>
+                            <input
+                              type="range"
+                              className="slider-input"
+                              min={280}
+                              max={620}
+                              step={10}
+                              value={genome.traits.stiffnessBase}
+                              onChange={(e) => updateTrait({ stiffnessBase: parseFloat(e.target.value) })}
+                            />
+                          </div>
+                          <div className="slider-field">
+                            <div className="slider-label-row">
+                              <span className="slider-label">Viral Resistance</span>
+                              <span className="slider-value">{Math.round(viralRes * 100)}%</span>
+                            </div>
+                            <input
+                              type="range"
+                              className="slider-input"
+                              min={0.02}
+                              max={0.85}
+                              step={0.02}
+                              value={viralRes}
+                              onChange={(e) => updateTrait({ viralResist: parseFloat(e.target.value) })}
+                            />
+                          </div>
+                          <div className="slider-field">
+                            <div className="slider-label-row">
+                              <span className="slider-label">Preferred Temp</span>
+                              <span className="slider-value">{Math.round(optTemp)}&deg;C</span>
+                            </div>
+                            <input
+                              type="range"
+                              className="slider-input"
+                              min={0}
+                              max={75}
+                              step={1}
+                              value={optTemp}
+                              onChange={(e) => updateTrait({ optTemp: parseFloat(e.target.value) })}
+                            />
+                          </div>
+                          <div className="slider-field">
+                            <div className="slider-label-row">
+                              <span className="slider-label">Toxin Resistance</span>
+                              <span className="slider-value">{Math.round(toxRes * 100)}%</span>
+                            </div>
+                            <input
+                              type="range"
+                              className="slider-input"
+                              min={0}
+                              max={0.9}
+                              step={0.02}
+                              value={toxRes}
+                              onChange={(e) => updateTrait({ toxResist: parseFloat(e.target.value) })}
+                            />
+                          </div>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Group 2: Neural Brain */}
+                  <div className={`accordion-group${openGeneGroup.brain ? ' is-open' : ''}`}>
+                    <button
+                      type="button"
+                      className="accordion-trigger"
+                      aria-expanded={openGeneGroup.brain}
+                      onClick={() => toggleGeneGroup('brain')}
+                    >
+                      <span className="accordion-title">Neural Brain</span>
+                      <span className="accordion-meta">
+                        <span className="accordion-summary">
+                          Food {brain.foodWeight >= 0 ? '+' : ''}
+                          {brain.foodWeight.toFixed(1)} &middot; Prey {brain.preyWeight >= 0 ? '+' : ''}
+                          {brain.preyWeight.toFixed(1)}
+                        </span>
+                        <span className="accordion-chevron" aria-hidden="true">
+                          {openGeneGroup.brain ? '▾' : '▸'}
+                        </span>
+                      </span>
+                    </button>
+                    {openGeneGroup.brain && (
+                      <div className="accordion-body">
+                        <div className="slider-list">
+                          <div className="slider-field">
+                            <div className="slider-label-row">
+                              <span className="slider-label">Food Attraction</span>
+                              <span className="slider-value">{brain.foodWeight.toFixed(2)}</span>
+                            </div>
+                            <input
+                              type="range"
+                              className="slider-input"
+                              min={-1.5}
+                              max={1.5}
+                              step={0.05}
+                              value={brain.foodWeight}
+                              onChange={(e) => updateBrain('foodWeight', parseFloat(e.target.value))}
+                            />
+                          </div>
+                          <div className="slider-field">
+                            <div className="slider-label-row">
+                              <span className="slider-label">Hunt vs Avoid Prey</span>
+                              <span className="slider-value">{brain.preyWeight.toFixed(2)}</span>
+                            </div>
+                            <input
+                              type="range"
+                              className="slider-input"
+                              min={-1.5}
+                              max={1.5}
+                              step={0.05}
+                              value={brain.preyWeight}
+                              onChange={(e) => updateBrain('preyWeight', parseFloat(e.target.value))}
+                            />
+                          </div>
+                          <div className="slider-field">
+                            <div className="slider-label-row">
+                              <span className="slider-label">Bold vs Flee Threats</span>
+                              <span className="slider-value">{brain.threatWeight.toFixed(2)}</span>
+                            </div>
+                            <input
+                              type="range"
+                              className="slider-input"
+                              min={-1.5}
+                              max={1.5}
+                              step={0.05}
+                              value={brain.threatWeight}
+                              onChange={(e) => updateBrain('threatWeight', parseFloat(e.target.value))}
+                            />
+                          </div>
+                          <div className="slider-field">
+                            <div className="slider-label-row">
+                              <span className="slider-label">School vs Solo Kin</span>
+                              <span className="slider-value">{brain.trailWeight.toFixed(2)}</span>
+                            </div>
+                            <input
+                              type="range"
+                              className="slider-input"
+                              min={-1.5}
+                              max={1.5}
+                              step={0.05}
+                              value={brain.trailWeight}
+                              onChange={(e) => updateBrain('trailWeight', parseFloat(e.target.value))}
+                            />
+                          </div>
+                          <div className="slider-field">
+                            <div className="slider-label-row">
+                              <span className="slider-label">Seek Light vs Dark</span>
+                              <span className="slider-value">{brain.lightWeight.toFixed(2)}</span>
+                            </div>
+                            <input
+                              type="range"
+                              className="slider-input"
+                              min={-1.5}
+                              max={1.5}
+                              step={0.05}
+                              value={brain.lightWeight}
+                              onChange={(e) => updateBrain('lightWeight', parseFloat(e.target.value))}
+                            />
+                          </div>
+                          <div className="slider-field">
+                            <div className="slider-label-row">
+                              <span className="slider-label">Cave Wall vs Open Sea</span>
+                              <span className="slider-value">{brain.wallWeight.toFixed(2)}</span>
+                            </div>
+                            <input
+                              type="range"
+                              className="slider-input"
+                              min={-1.5}
+                              max={1.5}
+                              step={0.05}
+                              value={brain.wallWeight}
+                              onChange={(e) => updateBrain('wallWeight', parseFloat(e.target.value))}
+                            />
+                          </div>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Group 3: Colony & Symbionts */}
+                  <div className={`accordion-group${openGeneGroup.colony ? ' is-open' : ''}`}>
+                    <button
+                      type="button"
+                      className="accordion-trigger"
+                      aria-expanded={openGeneGroup.colony}
+                      onClick={() => toggleGeneGroup('colony')}
+                    >
+                      <span className="accordion-title">Colony &amp; Symbionts</span>
+                      <span className="accordion-meta">
+                        <span className="accordion-summary">
+                          {patLabel} &middot; {symCount}/2 sym
+                        </span>
+                        <span className="accordion-chevron" aria-hidden="true">
+                          {openGeneGroup.colony ? '▾' : '▸'}
+                        </span>
+                      </span>
+                    </button>
+                    {openGeneGroup.colony && (
+                      <div className="accordion-body">
+                        <div className="slider-field">
+                          <span className="slider-label">Colony Pattern</span>
+                          <div
+                            className="segmented"
+                            style={{ gridTemplateColumns: 'repeat(4, 1fr)' }}
+                            role="group"
+                            aria-label="Colony Pattern"
+                          >
+                            {(['none', 'chain', 'branch', 'ring'] as const).map((p) => (
+                              <button
+                                key={p}
+                                type="button"
+                                className={`segmented-btn${pat === p ? ' is-active' : ''}`}
+                                onClick={() =>
+                                  setGenome((prev) => ({
+                                    ...prev,
+                                    colonyPattern: p,
+                                    colonyMaxSize:
+                                      p === 'none'
+                                        ? 1
+                                        : Math.max(2, prev.colonyMaxSize ?? 4),
+                                  }))
+                                }
+                              >
+                                {p === 'none'
+                                  ? 'None'
+                                  : p === 'chain'
+                                    ? 'Chain'
+                                    : p === 'branch'
+                                      ? 'Branch'
+                                      : 'Ring'}
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+
+                        <div className="slider-field">
+                          <div className="slider-label-row">
+                            <span className="slider-label">Max Colony Size</span>
+                            <span className="slider-value">
+                              {pat === 'none' ? '—' : Math.max(2, genome.colonyMaxSize ?? 4)}
+                            </span>
+                          </div>
+                          <input
+                            type="range"
+                            className="slider-input"
+                            min={2}
+                            max={6}
+                            step={1}
+                            disabled={pat === 'none'}
+                            value={Math.max(2, genome.colonyMaxSize ?? 4)}
+                            onChange={(e) =>
+                              setGenome((prev) => ({
+                                ...prev,
+                                colonyMaxSize: parseInt(e.target.value, 10),
+                              }))
+                            }
+                          />
+                        </div>
+
+                        <div className="slider-field">
+                          <div className="slider-label-row">
+                            <span className="slider-label">Endosymbionts</span>
+                            <span className="slider-value">{symCount} / 2</span>
+                          </div>
+                          <div className="role-palette-grid">
+                            {SYMBIONT_ROLES.map((sRole) => {
+                              const bit = getExclusiveRoleBit(sRole);
+                              const isNative = isRoleFunctionalForRace(sRole, genome.race);
+                              const active = (symMask & bit) !== 0;
+                              const atCap = !active && symCount >= 2;
+                              const entry = ROLE_PALETTE[sRole];
+                              return (
+                                <button
+                                  key={sRole}
+                                  type="button"
+                                  disabled={isNative || atCap}
+                                  className={`species-chip${active ? ' is-selected' : ''}`}
+                                  style={isNative || atCap ? { opacity: 0.48, cursor: 'not-allowed' } : undefined}
+                                  onClick={() => {
+                                    setGenome((prev) => {
+                                      const curMask = prev.symbiontMask ?? 0;
+                                      const nextMask = active ? curMask & ~bit : curMask | bit;
+                                      return {
+                                        ...prev,
+                                        symbiontMask: nextMask,
+                                        traits: {
+                                          ...prev.traits,
+                                          metabolismMul: computeGenomeMetabolism(
+                                            prev.nodes,
+                                            prev.traits,
+                                            nextMask
+                                          ),
+                                        },
+                                      };
+                                    });
+                                  }}
+                                >
+                                  <span
+                                    className="swatch-dot"
+                                    style={{ backgroundColor: entry.hex }}
+                                  />
+                                  <span className="species-chip-name">
+                                    {entry.name}
+                                    {isNative ? ' (Native)' : ''}
+                                  </span>
+                                </button>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                </>
+              );
+            })()}
 
             {!validation.valid && (
               <p className="designer-error">{validation.errors.join(' ')}</p>

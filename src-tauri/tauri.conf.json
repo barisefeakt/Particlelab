@@ -29,7 +29,7 @@
   "bundle": {
     "active": true,
     "targets": "all",
-    "category": "Simulation",
+    "category": "Simulation Game",
     "publisher": "ParticleLab",
     "shortDescription": "3D Cellular Evolution & Ecosystem Simulator",
     "longDescription": "Real-time 3D cellular evolution and microbiology ecosystem simulator powered by WebGL2 and Tauri.",
