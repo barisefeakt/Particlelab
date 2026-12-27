@@ -20,14 +20,7 @@ import {
   decodeGenomeShareCode,
   encodeGenomeShareCode,
 } from '../platform/storage';
-import { ROLE_DESCRIPTIONS } from '../sim/organisms';
-import {
-  countSymbiontBits,
-  getExclusiveRoleBit,
-  isRoleFunctionalForOrganism,
-  isRoleFunctionalForRace,
-  RACES,
-} from '../sim/races';
+import { RACES, countSymbiontBits, getExclusiveRoleBit, isRoleFunctionalForOrganism, isRoleFunctionalForRace } from '../sim/races';
 import {
   type ColonyPattern,
   type GenomeEdge,
@@ -43,6 +36,7 @@ import {
   ROLE_TOXIN,
   ROLE_VACUOLE,
 } from '../sim/types';
+import { useI18n } from './i18n';
 import { InfoTip } from './InfoTip';
 
 const SYMBIONT_ROLES = [
@@ -122,6 +116,15 @@ export const CellDesignerModal: React.FC<CellDesignerModalProps> = ({
   onSave,
   onSpawn,
 }) => {
+  const {
+    t,
+    raceName,
+    raceShort,
+    roleName,
+    roleDesc,
+    speciesName,
+    translateValidationError,
+  } = useI18n();
   const [genome, setGenome] = useState<OrganismGenome>(() => {
     if (initialGenome) {
       const c = cloneGenome(initialGenome);
@@ -224,7 +227,7 @@ export const CellDesignerModal: React.FC<CellDesignerModalProps> = ({
     setHoveredEdgeIdx(null);
     setGenome(c);
     fitView(c);
-    setStatusMsg(`Loaded ${tpl.name}`);
+    setStatusMsg(`${t('statusLoadedPrefix')} ${tpl.isCustom ? tpl.name : speciesName(tpl.id, tpl.name)}`);
   };
 
   const removeEdge = (edgeIdx: number) => {
@@ -233,7 +236,7 @@ export const CellDesignerModal: React.FC<CellDesignerModalProps> = ({
       ...prev,
       edges: prev.edges.filter((_, i) => i !== edgeIdx),
     }));
-    setStatusMsg('Bond cut.');
+    setStatusMsg(t('statusBondCut'));
   };
 
   const handleSvgPointerDown = (e: React.PointerEvent<SVGSVGElement>) => {
@@ -344,7 +347,7 @@ export const CellDesignerModal: React.FC<CellDesignerModalProps> = ({
     }
     if (tool !== 'place') return;
     if (genome.nodes.length >= 22) {
-      setStatusMsg('Max 22 dots reached.');
+      setStatusMsg(t('statusMaxDots'));
       return;
     }
     const rect = e.currentTarget.getBoundingClientRect();
@@ -354,7 +357,7 @@ export const CellDesignerModal: React.FC<CellDesignerModalProps> = ({
     // Auto-prevent exact overlap
     for (const n of genome.nodes) {
       if (Math.hypot(n.dx - dx, n.dy - dy, n.dz - zLayer) < 12) {
-        setStatusMsg('Too close to another dot.');
+        setStatusMsg(t('statusTooClose'));
         return;
       }
     }
@@ -416,7 +419,7 @@ export const CellDesignerModal: React.FC<CellDesignerModalProps> = ({
     } else if (tool === 'bond') {
       if (bondStart === null) {
         setBondStart(idx);
-        setStatusMsg('Select a second dot to bond...');
+        setStatusMsg(t('statusSelectSecondDot'));
       } else if (bondStart === idx) {
         setBondStart(null);
         setStatusMsg('');
@@ -434,7 +437,7 @@ export const CellDesignerModal: React.FC<CellDesignerModalProps> = ({
           return { ...prev, edges: nextEdges };
         });
         setBondStart(null);
-        setStatusMsg(alreadyExists ? 'Removed bond.' : 'Bonded dots.');
+        setStatusMsg(alreadyExists ? t('statusRemovedBond') : t('statusBondedDots'));
       }
     } else {
       // Clicking a node in place mode swaps its role to selectedRole
@@ -472,18 +475,18 @@ export const CellDesignerModal: React.FC<CellDesignerModalProps> = ({
   });
 
   return (
-    <div className="designer-backdrop" role="dialog" aria-modal="true" aria-label="Cell Designer">
+    <div className="designer-backdrop" role="dialog" aria-modal="true" aria-label={t('designerAria')}>
       <div className="designer-modal">
         <header className="designer-header">
           <div>
-            <h2 className="designer-title">Cell &amp; Genome Designer</h2>
+            <h2 className="designer-title">{t('designerTitle')}</h2>
             <span className="hud-subtitle">
-              {genome.nodes.length}/22 dots &middot; {genome.edges.length} bonds &middot;
-              Metabolism {metab.toFixed(2)}&times;
+              {genome.nodes.length}/22 {t('dots')} &middot; {genome.edges.length} {t('bonds')} &middot;{' '}
+              {t('metabolism')} {metab.toFixed(2)}&times;
             </span>
           </div>
           <button type="button" className="hud-collapse-btn" onClick={onClose}>
-            Close &times;
+            {t('close')} &times;
           </button>
         </header>
 
@@ -491,7 +494,7 @@ export const CellDesignerModal: React.FC<CellDesignerModalProps> = ({
           <div className="designer-left">
             <div className="designer-row">
               <label className="designer-label" htmlFor="designer-name">
-                Name
+                {t('name')}
               </label>
               <input
                 id="designer-name"
@@ -504,7 +507,7 @@ export const CellDesignerModal: React.FC<CellDesignerModalProps> = ({
             </div>
 
             <div className="designer-row">
-              <span className="designer-label">Race</span>
+              <span className="designer-label">{t('race')}</span>
               <div className="race-seg">
                 {RACES.map((r) => (
                   <button
@@ -518,7 +521,7 @@ export const CellDesignerModal: React.FC<CellDesignerModalProps> = ({
                     }
                     onClick={() => setGenome((prev) => ({ ...prev, race: r.id }))}
                   >
-                    {r.shortName}
+                    {raceShort(r.id)}
                   </button>
                 ))}
               </div>
@@ -526,7 +529,7 @@ export const CellDesignerModal: React.FC<CellDesignerModalProps> = ({
 
             <div className="designer-row">
               <label className="designer-label" htmlFor="designer-template">
-                Template
+                {t('template')}
               </label>
               <select
                 id="designer-template"
@@ -543,41 +546,41 @@ export const CellDesignerModal: React.FC<CellDesignerModalProps> = ({
                 }}
               >
                 <option value="" disabled>
-                  Load template...
+                  {t('loadTemplate')}
                 </option>
-                <option value="__blank__">Blank (1 Core dot)</option>
+                <option value="__blank__">{t('blankTemplate')}</option>
                 {STARTER_GENOMES.map((g) => (
                   <option key={g.id} value={g.id}>
-                    {g.name} ({RACES[g.race].shortName})
+                    {speciesName(g.id, g.name)} ({raceShort(g.race)})
                   </option>
                 ))}
                 {customGenomes.map((g) => (
                   <option key={g.id} value={g.id}>
-                    ★ {g.name} ({RACES[g.race].shortName})
+                    ★ {g.name} ({raceShort(g.race)})
                   </option>
                 ))}
               </select>
             </div>
 
             <div className="tool-row">
-              {(['place', 'bond', 'cut', 'delete'] as const).map((t) => (
+              {(['place', 'bond', 'cut', 'delete'] as const).map((toolId) => (
                 <button
-                  key={t}
+                  key={toolId}
                   type="button"
-                  className={`btn btn-compact btn-grow${tool === t ? ' btn-primary' : ''}`}
+                  className={`btn btn-compact btn-grow${tool === toolId ? ' btn-primary' : ''}`}
                   onClick={() => {
-                    setTool(t);
+                    setTool(toolId);
                     setBondStart(null);
                     setHoveredEdgeIdx(null);
                   }}
                 >
-                  {t === 'place'
-                    ? 'Place'
-                    : t === 'bond'
-                      ? 'Bond'
-                      : t === 'cut'
-                        ? 'Cut'
-                        : 'Delete'}
+                  {toolId === 'place'
+                    ? t('toolPlace')
+                    : toolId === 'bond'
+                      ? t('toolBond')
+                      : toolId === 'cut'
+                        ? t('toolCut')
+                        : t('toolDelete')}
                 </button>
               ))}
             </div>
@@ -717,9 +720,8 @@ export const CellDesignerModal: React.FC<CellDesignerModalProps> = ({
               })}
               {hoveredNodeIdx !== null && genome.nodes[hoveredNodeIdx] && (() => {
                 const hn = genome.nodes[hoveredNodeIdx];
-                const entry = ROLE_PALETTE[hn.role];
                 const foreign = !isRoleFunctionalForOrganism(hn.role, genome.race, genome.symbiontMask ?? 0);
-                const labelText = `${entry?.name ?? 'Dot'}${foreign ? ' *' : ''}`;
+                const labelText = `${roleName(hn.role) || t('dotFallback')}${foreign ? ' *' : ''}`;
                 const boxW = Math.max(66, labelText.length * 6.8 + 24);
                 const boxH = 21;
                 const nx = toSvgX(hn.dx);
@@ -762,14 +764,14 @@ export const CellDesignerModal: React.FC<CellDesignerModalProps> = ({
 
             <div className="canvas-nav-row">
               <InfoTip
-                text="Drag any dot to move it. Drag empty space to pan, scroll wheel to zoom."
-                label="Designer canvas help"
+                text={t('canvasHelpTip')}
+                label={t('canvasHelpLabel')}
               />
               <div className="btn-row" style={{ gap: 3 }}>
                 <button
                   type="button"
                   className="btn btn-compact"
-                  title="Zoom out"
+                  title={t('zoomOutAria')}
                   onClick={() => setViewZoom((z) => Math.max(0.55, Math.round(z * 0.85 * 100) / 100))}
                 >
                   &minus;
@@ -777,15 +779,15 @@ export const CellDesignerModal: React.FC<CellDesignerModalProps> = ({
                 <button
                   type="button"
                   className="btn btn-compact"
-                  title="Fit cell to viewport"
+                  title={t('fitTitle')}
                   onClick={() => fitView(genome)}
                 >
-                  Fit {Math.round(viewZoom * 100)}%
+                  {t('fit')} {Math.round(viewZoom * 100)}%
                 </button>
                 <button
                   type="button"
                   className="btn btn-compact"
-                  title="Zoom in"
+                  title={t('zoomInAria')}
                   onClick={() => setViewZoom((z) => Math.min(2.2, Math.round(z * 1.18 * 100) / 100))}
                 >
                   +
@@ -799,10 +801,10 @@ export const CellDesignerModal: React.FC<CellDesignerModalProps> = ({
                 className="btn btn-compact btn-grow"
                 onClick={() => {
                   setGenome((prev) => autoBraceGenome(prev));
-                  setStatusMsg('Auto-braced springs.');
+                  setStatusMsg(t('statusAutoBraced'));
                 }}
               >
-                Auto-Brace
+                {t('autoBrace')}
               </button>
               <button
                 type="button"
@@ -812,16 +814,17 @@ export const CellDesignerModal: React.FC<CellDesignerModalProps> = ({
                   setGenome(makeBlankGenome(genome.race));
                 }}
               >
-                Clear
+                {t('clear')}
               </button>
             </div>
           </div>
 
           <div className="designer-right">
-            <span className="section-title">Dot Role Palette</span>
+            <span className="section-title">{t('dotRolePalette')}</span>
             <div className="role-palette-grid">
               {PLACEABLE_ROLES.map((rId) => {
                 const entry = ROLE_PALETTE[rId];
+                const rLabel = roleName(rId);
                 const foreign = !isRoleFunctionalForOrganism(rId, genome.race, genome.symbiontMask ?? 0);
                 return (
                   <button
@@ -844,10 +847,10 @@ export const CellDesignerModal: React.FC<CellDesignerModalProps> = ({
                       }}
                     />
                     <span className="species-chip-name">
-                      {entry.name}
+                      {rLabel}
                       {foreign ? ' *' : ''}
                     </span>
-                    <InfoTip text={ROLE_DESCRIPTIONS[rId]} label={`${entry.name} info`} />
+                    <InfoTip text={roleDesc(rId)} label={`${rLabel} ${t('infoSuffix')}`} />
                   </button>
                 );
               })}
@@ -855,14 +858,14 @@ export const CellDesignerModal: React.FC<CellDesignerModalProps> = ({
 
             {selectedIsForeign && (
               <p className="designer-warn">
-                * Foreign race role: inert on {RACES[genome.race].name}, acts as bonus nutrition
-                when eaten by another race.
+                {t('foreignWarnPre')} {raceName(genome.race)}
+                {t('foreignWarnPost')}
               </p>
             )}
 
             <div className="slider-field">
               <div className="slider-label-row">
-                <span className="slider-label">Z-Layer Offset</span>
+                <span className="slider-label">{t('zLayerOffset')}</span>
                 <span className="slider-value">{zLayer}</span>
               </div>
               <input
@@ -885,7 +888,13 @@ export const CellDesignerModal: React.FC<CellDesignerModalProps> = ({
                 }));
               const pat: ColonyPattern = genome.colonyPattern ?? 'none';
               const patLabel =
-                pat === 'chain' ? 'Chain' : pat === 'branch' ? 'Branch' : pat === 'ring' ? 'Ring' : 'None';
+                pat === 'chain'
+                  ? t('patChain')
+                  : pat === 'branch'
+                    ? t('patBranch')
+                    : pat === 'ring'
+                      ? t('patRing')
+                      : t('patNone');
               const symMask = genome.symbiontMask ?? 0;
               const symCount = countSymbiontBits(symMask);
               const optTemp = resolveGenomeOptTemp(genome);
@@ -902,10 +911,10 @@ export const CellDesignerModal: React.FC<CellDesignerModalProps> = ({
                       aria-expanded={openGeneGroup.physio}
                       onClick={() => toggleGeneGroup('physio')}
                     >
-                      <span className="accordion-title">Physiology &amp; Climate</span>
+                      <span className="accordion-title">{t('physioClimate')}</span>
                       <span className="accordion-meta">
                         <span className="accordion-summary">
-                          {Math.round(optTemp)}&deg;C &middot; {Math.round(toxRes * 100)}% tox
+                          {Math.round(optTemp)}&deg;C &middot; {Math.round(toxRes * 100)}% {t('toxShort')}
                         </span>
                         <span className="accordion-chevron" aria-hidden="true">
                           {openGeneGroup.physio ? '▾' : '▸'}
@@ -917,7 +926,7 @@ export const CellDesignerModal: React.FC<CellDesignerModalProps> = ({
                         <div className="slider-list">
                           <div className="slider-field">
                             <div className="slider-label-row">
-                              <span className="slider-label">Thrust Power</span>
+                              <span className="slider-label">{t('thrustPower')}</span>
                               <span className="slider-value">{genome.traits.thrustMul.toFixed(2)}&times;</span>
                             </div>
                             <input
@@ -932,7 +941,7 @@ export const CellDesignerModal: React.FC<CellDesignerModalProps> = ({
                           </div>
                           <div className="slider-field">
                             <div className="slider-label-row">
-                              <span className="slider-label">Wave Speed</span>
+                              <span className="slider-label">{t('waveSpeed')}</span>
                               <span className="slider-value">{genome.traits.waveFreqMul.toFixed(2)}&times;</span>
                             </div>
                             <input
@@ -947,7 +956,7 @@ export const CellDesignerModal: React.FC<CellDesignerModalProps> = ({
                           </div>
                           <div className="slider-field">
                             <div className="slider-label-row">
-                              <span className="slider-label">Bud Threshold</span>
+                              <span className="slider-label">{t('budThreshold')}</span>
                               <span className="slider-value">{genome.traits.budThreshold.toFixed(2)}</span>
                             </div>
                             <input
@@ -962,7 +971,7 @@ export const CellDesignerModal: React.FC<CellDesignerModalProps> = ({
                           </div>
                           <div className="slider-field">
                             <div className="slider-label-row">
-                              <span className="slider-label">Sensor Range</span>
+                              <span className="slider-label">{t('sensorRange')}</span>
                               <span className="slider-value">{genome.traits.sensorRangeMul.toFixed(2)}&times;</span>
                             </div>
                             <input
@@ -977,7 +986,7 @@ export const CellDesignerModal: React.FC<CellDesignerModalProps> = ({
                           </div>
                           <div className="slider-field">
                             <div className="slider-label-row">
-                              <span className="slider-label">Bond Stiffness</span>
+                              <span className="slider-label">{t('bondStiffness')}</span>
                               <span className="slider-value">{Math.round(genome.traits.stiffnessBase)}</span>
                             </div>
                             <input
@@ -992,7 +1001,7 @@ export const CellDesignerModal: React.FC<CellDesignerModalProps> = ({
                           </div>
                           <div className="slider-field">
                             <div className="slider-label-row">
-                              <span className="slider-label">Viral Resistance</span>
+                              <span className="slider-label">{t('viralResistance')}</span>
                               <span className="slider-value">{Math.round(viralRes * 100)}%</span>
                             </div>
                             <input
@@ -1007,7 +1016,7 @@ export const CellDesignerModal: React.FC<CellDesignerModalProps> = ({
                           </div>
                           <div className="slider-field">
                             <div className="slider-label-row">
-                              <span className="slider-label">Preferred Temp</span>
+                              <span className="slider-label">{t('preferredTemp')}</span>
                               <span className="slider-value">{Math.round(optTemp)}&deg;C</span>
                             </div>
                             <input
@@ -1022,7 +1031,7 @@ export const CellDesignerModal: React.FC<CellDesignerModalProps> = ({
                           </div>
                           <div className="slider-field">
                             <div className="slider-label-row">
-                              <span className="slider-label">Toxin Resistance</span>
+                              <span className="slider-label">{t('toxinResistance')}</span>
                               <span className="slider-value">{Math.round(toxRes * 100)}%</span>
                             </div>
                             <input
@@ -1048,11 +1057,12 @@ export const CellDesignerModal: React.FC<CellDesignerModalProps> = ({
                       aria-expanded={openGeneGroup.brain}
                       onClick={() => toggleGeneGroup('brain')}
                     >
-                      <span className="accordion-title">Neural Brain</span>
+                      <span className="accordion-title">{t('neuralBrain')}</span>
                       <span className="accordion-meta">
                         <span className="accordion-summary">
-                          Food {brain.foodWeight >= 0 ? '+' : ''}
-                          {brain.foodWeight.toFixed(1)} &middot; Prey {brain.preyWeight >= 0 ? '+' : ''}
+                          {t('brainFood')} {brain.foodWeight >= 0 ? '+' : ''}
+                          {brain.foodWeight.toFixed(1)} &middot; {t('preyShort')}{' '}
+                          {brain.preyWeight >= 0 ? '+' : ''}
                           {brain.preyWeight.toFixed(1)}
                         </span>
                         <span className="accordion-chevron" aria-hidden="true">
@@ -1065,7 +1075,7 @@ export const CellDesignerModal: React.FC<CellDesignerModalProps> = ({
                         <div className="slider-list">
                           <div className="slider-field">
                             <div className="slider-label-row">
-                              <span className="slider-label">Food Attraction</span>
+                              <span className="slider-label">{t('foodAttraction')}</span>
                               <span className="slider-value">{brain.foodWeight.toFixed(2)}</span>
                             </div>
                             <input
@@ -1080,7 +1090,7 @@ export const CellDesignerModal: React.FC<CellDesignerModalProps> = ({
                           </div>
                           <div className="slider-field">
                             <div className="slider-label-row">
-                              <span className="slider-label">Hunt vs Avoid Prey</span>
+                              <span className="slider-label">{t('huntAvoidPrey')}</span>
                               <span className="slider-value">{brain.preyWeight.toFixed(2)}</span>
                             </div>
                             <input
@@ -1095,7 +1105,7 @@ export const CellDesignerModal: React.FC<CellDesignerModalProps> = ({
                           </div>
                           <div className="slider-field">
                             <div className="slider-label-row">
-                              <span className="slider-label">Bold vs Flee Threats</span>
+                              <span className="slider-label">{t('boldFleeThreats')}</span>
                               <span className="slider-value">{brain.threatWeight.toFixed(2)}</span>
                             </div>
                             <input
@@ -1110,7 +1120,7 @@ export const CellDesignerModal: React.FC<CellDesignerModalProps> = ({
                           </div>
                           <div className="slider-field">
                             <div className="slider-label-row">
-                              <span className="slider-label">School vs Solo Kin</span>
+                              <span className="slider-label">{t('schoolSoloKin')}</span>
                               <span className="slider-value">{brain.trailWeight.toFixed(2)}</span>
                             </div>
                             <input
@@ -1125,7 +1135,7 @@ export const CellDesignerModal: React.FC<CellDesignerModalProps> = ({
                           </div>
                           <div className="slider-field">
                             <div className="slider-label-row">
-                              <span className="slider-label">Seek Light vs Dark</span>
+                              <span className="slider-label">{t('seekLightDark')}</span>
                               <span className="slider-value">{brain.lightWeight.toFixed(2)}</span>
                             </div>
                             <input
@@ -1140,7 +1150,7 @@ export const CellDesignerModal: React.FC<CellDesignerModalProps> = ({
                           </div>
                           <div className="slider-field">
                             <div className="slider-label-row">
-                              <span className="slider-label">Cave Wall vs Open Sea</span>
+                              <span className="slider-label">{t('caveWallOpenSea')}</span>
                               <span className="slider-value">{brain.wallWeight.toFixed(2)}</span>
                             </div>
                             <input
@@ -1166,10 +1176,10 @@ export const CellDesignerModal: React.FC<CellDesignerModalProps> = ({
                       aria-expanded={openGeneGroup.colony}
                       onClick={() => toggleGeneGroup('colony')}
                     >
-                      <span className="accordion-title">Colony &amp; Symbionts</span>
+                      <span className="accordion-title">{t('colonySymbionts')}</span>
                       <span className="accordion-meta">
                         <span className="accordion-summary">
-                          {patLabel} &middot; {symCount}/2 sym
+                          {patLabel} &middot; {symCount}/2 {t('symShort')}
                         </span>
                         <span className="accordion-chevron" aria-hidden="true">
                           {openGeneGroup.colony ? '▾' : '▸'}
@@ -1179,12 +1189,12 @@ export const CellDesignerModal: React.FC<CellDesignerModalProps> = ({
                     {openGeneGroup.colony && (
                       <div className="accordion-body">
                         <div className="slider-field">
-                          <span className="slider-label">Colony Pattern</span>
+                          <span className="slider-label">{t('colonyPattern')}</span>
                           <div
                             className="segmented"
                             style={{ gridTemplateColumns: 'repeat(4, 1fr)' }}
                             role="group"
-                            aria-label="Colony Pattern"
+                            aria-label={t('colonyPattern')}
                           >
                             {(['none', 'chain', 'branch', 'ring'] as const).map((p) => (
                               <button
@@ -1203,12 +1213,12 @@ export const CellDesignerModal: React.FC<CellDesignerModalProps> = ({
                                 }
                               >
                                 {p === 'none'
-                                  ? 'None'
+                                  ? t('patNone')
                                   : p === 'chain'
-                                    ? 'Chain'
+                                    ? t('patChain')
                                     : p === 'branch'
-                                      ? 'Branch'
-                                      : 'Ring'}
+                                      ? t('patBranch')
+                                      : t('patRing')}
                               </button>
                             ))}
                           </div>
@@ -1216,7 +1226,7 @@ export const CellDesignerModal: React.FC<CellDesignerModalProps> = ({
 
                         <div className="slider-field">
                           <div className="slider-label-row">
-                            <span className="slider-label">Max Colony Size</span>
+                            <span className="slider-label">{t('maxColonySize')}</span>
                             <span className="slider-value">
                               {pat === 'none' ? '—' : Math.max(2, genome.colonyMaxSize ?? 4)}
                             </span>
@@ -1240,7 +1250,7 @@ export const CellDesignerModal: React.FC<CellDesignerModalProps> = ({
 
                         <div className="slider-field">
                           <div className="slider-label-row">
-                            <span className="slider-label">Endosymbionts</span>
+                            <span className="slider-label">{t('endosymbionts')}</span>
                             <span className="slider-value">{symCount} / 2</span>
                           </div>
                           <div className="role-palette-grid">
@@ -1281,8 +1291,8 @@ export const CellDesignerModal: React.FC<CellDesignerModalProps> = ({
                                     style={{ backgroundColor: entry.hex }}
                                   />
                                   <span className="species-chip-name">
-                                    {entry.name}
-                                    {isNative ? ' (Native)' : ''}
+                                    {roleName(sRole)}
+                                    {isNative ? ` ${t('nativeTag')}` : ''}
                                   </span>
                                 </button>
                               );
@@ -1297,7 +1307,9 @@ export const CellDesignerModal: React.FC<CellDesignerModalProps> = ({
             })()}
 
             {!validation.valid && (
-              <p className="designer-error">{validation.errors.join(' ')}</p>
+              <p className="designer-error">
+                {validation.errors.map((err) => translateValidationError(err)).join(' ')}
+              </p>
             )}
             {statusMsg && <p className="matrix-hint">{statusMsg}</p>}
 
@@ -1305,7 +1317,7 @@ export const CellDesignerModal: React.FC<CellDesignerModalProps> = ({
               <input
                 type="text"
                 className="designer-input"
-                placeholder="Paste PLAB1:... share code"
+                placeholder={t('shareCodePlaceholder')}
                 value={importCode}
                 onChange={(e) => setImportCode(e.target.value)}
                 style={{ flex: 1, minWidth: 0, fontSize: 10 }}
@@ -1316,15 +1328,15 @@ export const CellDesignerModal: React.FC<CellDesignerModalProps> = ({
                 onClick={() => {
                   const decoded = decodeGenomeShareCode(importCode);
                   if (!decoded) {
-                    setStatusMsg('Invalid share code.');
+                    setStatusMsg(t('statusInvalidCode'));
                     return;
                   }
                   loadTemplate(decoded);
                   setImportCode('');
-                  setStatusMsg(`Loaded "${decoded.name}" from code`);
+                  setStatusMsg(`${t('statusLoadedPrefix')} "${decoded.name}" (${t('statusLoadedFromCode')})`);
                 }}
               >
-                Import
+                {t('importBtn')}
               </button>
               <button
                 type="button"
@@ -1334,19 +1346,19 @@ export const CellDesignerModal: React.FC<CellDesignerModalProps> = ({
                   const code = encodeGenomeShareCode(finalizedGenome());
                   if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
                     void navigator.clipboard.writeText(code).then(
-                      () => setStatusMsg('Copied share code!'),
+                      () => setStatusMsg(t('statusCopiedCode')),
                       () => {
                         setImportCode(code);
-                        setStatusMsg('Code placed in box (copy manually).');
+                        setStatusMsg(t('statusCodeInBoxManual'));
                       }
                     );
                   } else {
                     setImportCode(code);
-                    setStatusMsg('Code placed in box.');
+                    setStatusMsg(t('statusCodeInBox'));
                   }
                 }}
               >
-                Share
+                {t('shareBtn')}
               </button>
             </div>
 
@@ -1358,10 +1370,10 @@ export const CellDesignerModal: React.FC<CellDesignerModalProps> = ({
                 onClick={() => {
                   const g = finalizedGenome();
                   onSave(g);
-                  setStatusMsg(`Saved "${g.name}"`);
+                  setStatusMsg(`${t('statusSavedPrefix')} "${g.name}"`);
                 }}
               >
-                Save Species
+                {t('saveSpecies')}
               </button>
               <button
                 type="button"
@@ -1370,10 +1382,10 @@ export const CellDesignerModal: React.FC<CellDesignerModalProps> = ({
                 onClick={() => {
                   const g = finalizedGenome();
                   onSpawn(g, 1);
-                  setStatusMsg(`Spawned ${g.name}`);
+                  setStatusMsg(`${t('statusSpawnedPrefix')} ${g.name}`);
                 }}
               >
-                Spawn &times;1
+                {t('spawnX1')}
               </button>
               <button
                 type="button"
@@ -1382,10 +1394,10 @@ export const CellDesignerModal: React.FC<CellDesignerModalProps> = ({
                 onClick={() => {
                   const g = finalizedGenome();
                   onSpawn(g, 5);
-                  setStatusMsg(`Spawned 5x ${g.name}`);
+                  setStatusMsg(`${t('statusSpawnedPrefix')} 5x ${g.name}`);
                 }}
               >
-                Spawn &times;5
+                {t('spawnX5')}
               </button>
             </div>
           </div>

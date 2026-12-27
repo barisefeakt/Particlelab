@@ -2,7 +2,7 @@
 
 **ParticleLab** is a real-time **3D cellular evolution and microbiology ecosystem simulator**. Watch thousands of individual functional particles bond into living cells, form multicellular colonies, hunt, adapt to harsh climates, battle viruses, and speciate across sculpted 3D aquatic landscapes — all rendered with zero external textures via custom WebGL2 / GLSL ES 3.00 shaders and a multi-threaded simulation worker.
 
-Available both in the **browser** and as a lightweight, **100% offline Windows desktop app** packaged with **Tauri v2**.
+Available both in the **browser** and as a lightweight, **100% offline desktop app for Windows & Linux** packaged with **Tauri v2**. Supports **English & Turkish (`EN` / `TR`)** via the language menu in the top-right header.
 
 ---
 
@@ -44,7 +44,31 @@ Every map includes sculpted SDF terrain, 2.5D bathymetry, biomes, currents, and 
 
 ---
 
-## Installation & Setup
+## Download Prebuilt Installers
+
+Download the latest release from [GitHub Releases](https://github.com/barisefeakt/Particlelab/releases/latest):
+
+### Windows
+- **`ParticleLab_*_x64-setup.exe`** (NSIS installer — recommended) or **`*.msi`**.
+
+### Linux
+- **AppImage (any distro):**
+  ```bash
+  chmod +x ParticleLab_*_amd64.AppImage
+  ./ParticleLab_*_amd64.AppImage
+  ```
+- **Debian / Ubuntu (`.deb`):**
+  ```bash
+  sudo apt install ./ParticleLab_*_amd64.deb
+  ```
+- **Fedora / openSUSE (`.rpm`):**
+  ```bash
+  sudo dnf install ./ParticleLab-*.x86_64.rpm
+  ```
+
+---
+
+## Installation & Setup (Build from Source)
 
 ### Prerequisites
 - **Node.js 18+** (includes `npm`)
@@ -53,6 +77,20 @@ Every map includes sculpted SDF terrain, 2.5D bathymetry, biomes, currents, and 
   - Microsoft Visual Studio 2022 C++ Build Tools (*Desktop development with C++* + Windows SDK):
     ```powershell
     winget install Microsoft.VisualStudio.2022.BuildTools --override "--passive --wait --add Microsoft.VisualStudio.Workload.VCTools --includeRecommended"
+    ```
+- **For the Linux desktop app (Tauri v2):**
+  - [Rustup](https://rustup.rs/)
+  - **Debian / Ubuntu:**
+    ```bash
+    sudo apt update && sudo apt install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf libssl-dev build-essential
+    ```
+  - **Fedora:**
+    ```bash
+    sudo dnf install -y webkit2gtk4.1-devel libappindicator-gtk3-devel librsvg2-devel openssl-devel
+    ```
+  - **Arch Linux:**
+    ```bash
+    sudo pacman -S --needed webkit2gtk-4.1 libappindicator-gtk3 librsvg base-devel openssl
     ```
 
 ### 1. Clone & Install Dependencies
@@ -69,19 +107,18 @@ npm.cmd run dev
 ```
 Open **http://localhost:5173/** in a WebGL2-capable browser.
 
-### 3. Build or Run the Windows Desktop App (Tauri v2)
-Open a fresh terminal inside the `Particlelab` folder after installing Rustup and C++ Build Tools:
+### 3. Build or Run the Desktop App (Tauri v2)
+Open a fresh terminal inside the `Particlelab` folder after installing Rustup and platform build tools:
 ```powershell
 # Live desktop window (dev mode)
 npm.cmd run tauri:dev
 
-# Production Windows .exe / .msi / NSIS setup installer
+# Production installers (.exe/.msi on Windows; .AppImage/.deb/.rpm on Linux)
 npm.cmd run tauri:build
 ```
 Compiled installers are output to:
-- `src-tauri/target/release/bundle/nsis/` (`*-setup.exe`)
-- `src-tauri/target/release/bundle/msi/` (`*.msi`)
-- `src-tauri/target/release/particlelab.exe` (standalone executable)
+- **Windows:** `src-tauri/target/release/bundle/nsis/` (`*-setup.exe`), `msi/` (`*.msi`), and `particlelab.exe`
+- **Linux:** `src-tauri/target/release/bundle/appimage/` (`*.AppImage`), `deb/` (`*.deb`), `rpm/` (`*.rpm`), and `particlelab`
 
 *(Optional for public releases so panic strings omit your local Windows user path:)*
 ```powershell

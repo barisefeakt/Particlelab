@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import type { HudSnapshot } from '../sim/types';
 import { ControlPanel, type SimControllerApi } from './ControlPanel';
+import { LanguageProvider } from './i18n';
 
 export type { SimControllerApi };
 
@@ -16,5 +17,9 @@ export const App: React.FC<AppProps> = ({ controller }) => {
     return controller.subscribe(setSnapshot);
   }, [controller]);
 
-  return <ControlPanel snapshot={snapshot} controller={controller} />;
+  return (
+    <LanguageProvider>
+      <ControlPanel snapshot={snapshot} controller={controller} />
+    </LanguageProvider>
+  );
 };

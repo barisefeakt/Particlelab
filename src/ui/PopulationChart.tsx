@@ -1,6 +1,7 @@
 import React from 'react';
 import { RACES } from '../sim/races';
 import type { PopulationHistory } from '../sim/types';
+import { useI18n } from './i18n';
 
 export interface PopulationChartProps {
   history: PopulationHistory;
@@ -26,6 +27,7 @@ function buildPath(values: readonly number[], maxVal: number): string {
 }
 
 export const PopulationChart: React.FC<PopulationChartProps> = ({ history }) => {
+  const { t, raceShort } = useI18n();
   const { plants, archaea, fungi, bacteria, protists, animals, lineages, crossovers } = history;
   const series = [
     { key: 'plants', data: plants, color: RACES[0].accentHex },
@@ -55,12 +57,12 @@ export const PopulationChart: React.FC<PopulationChartProps> = ({ history }) => 
   return (
     <div className="pop-chart-card">
       <div className="section-header">
-        <span className="section-title">Population History</span>
+        <span className="section-title">{t('populationHistory')}</span>
         <span
           className="section-meta"
-          title="Active distinct species lineages & sexual gene crossovers"
+          title={t('populationHistoryMetaTitle')}
         >
-          {latestLineages} sp &middot; {crossovers} &#9892;
+          {latestLineages} {t('sp')} &middot; {crossovers} &#9892;
         </span>
       </div>
       <svg
@@ -68,7 +70,7 @@ export const PopulationChart: React.FC<PopulationChartProps> = ({ history }) => 
         viewBox={`0 0 ${CHART_W} ${CHART_H}`}
         preserveAspectRatio="none"
         role="img"
-        aria-label="Live population history by race and species lineages"
+        aria-label={t('populationHistoryAria')}
       >
         <line x1={PAD_X} y1={PAD_Y} x2={CHART_W - PAD_X} y2={PAD_Y} className="pop-chart-grid" />
         <line
@@ -112,12 +114,12 @@ export const PopulationChart: React.FC<PopulationChartProps> = ({ history }) => 
         {RACES.map((r) => (
           <span key={r.id} className="pop-legend-item">
             <span className="pop-legend-dot" style={{ backgroundColor: r.accentHex }} />
-            {r.shortName}
+            {raceShort(r.id)}
           </span>
         ))}
         <span className="pop-legend-item">
           <span className="pop-legend-dash" />
-          Lineages
+          {t('lineages')}
         </span>
       </div>
     </div>

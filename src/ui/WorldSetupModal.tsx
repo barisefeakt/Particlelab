@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { ALL_CATALOG_GENOMES, GENOME_SUMMARIES } from '../sim/genome';
+import { ALL_CATALOG_GENOMES } from '../sim/genome';
 import { RACES } from '../sim/races';
 import {
   MAX_PARTICLES,
@@ -9,6 +9,7 @@ import {
   type VirusKind,
   type WorldSetupConfig,
 } from '../sim/types';
+import { useI18n } from './i18n';
 import { InfoTip } from './InfoTip';
 
 export interface WorldSetupModalProps {
@@ -108,6 +109,7 @@ export const WorldSetupModal: React.FC<WorldSetupModalProps> = ({
   onLaunch,
   onQuickReset,
 }) => {
+  const { t, raceName, mapName, mapDesc, speciesName, speciesSummary } = useI18n();
   const catalog = useMemo(
     () => [...ALL_CATALOG_GENOMES, ...customGenomes],
     [customGenomes]
@@ -187,7 +189,7 @@ export const WorldSetupModal: React.FC<WorldSetupModalProps> = ({
       className="designer-backdrop"
       role="dialog"
       aria-modal="true"
-      aria-label="World Setup Planner"
+      aria-label={t('worldSetupAria')}
       onClick={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
@@ -195,15 +197,13 @@ export const WorldSetupModal: React.FC<WorldSetupModalProps> = ({
       <div className="world-setup-modal">
         <div className="designer-header">
           <div>
-            <h2 className="designer-title">New World Planner</h2>
-            <p className="designer-sub">
-              Choose the map, starting single-celled organisms, and acellular viruses before launching.
-            </p>
+            <h2 className="designer-title">{t('worldSetupTitle')}</h2>
+            <p className="designer-sub">{t('worldSetupSub')}</p>
           </div>
           <button
             type="button"
             className="btn btn-compact"
-            aria-label="Close world setup"
+            aria-label={t('closeWorldSetupAria')}
             onClick={onClose}
           >
             &times;
@@ -214,50 +214,53 @@ export const WorldSetupModal: React.FC<WorldSetupModalProps> = ({
           {/* Map Selector (placeholders for future maps) */}
           <div className="setup-section">
             <div className="section-header">
-              <h3 className="section-title">Map Selection</h3>
-              <span className="section-meta">More maps coming later</span>
+              <h3 className="section-title">{t('mapSelection')}</h3>
+              <span className="section-meta">{t('moreMapsLater')}</span>
             </div>
             <div className="map-card-grid">
-              {MAP_OPTIONS.map((m) => (
-                <button
-                  key={m.id}
-                  type="button"
-                  disabled={!m.available}
-                  className={`map-card${mapId === m.id ? ' is-selected' : ''}${!m.available ? ' is-disabled' : ''}`}
-                  onClick={() => m.available && setMapId(m.id)}
-                >
-                  <div className="map-card-top">
-                    <span className="map-card-name">{m.name}</span>
-                    <span className="map-card-badge">
-                      {m.available ? 'Active' : 'Soon'}
-                    </span>
-                    <InfoTip text={m.desc} label={`${m.name} info`} />
-                  </div>
-                </button>
-              ))}
+              {MAP_OPTIONS.map((m) => {
+                const mName = mapName(m.id);
+                return (
+                  <button
+                    key={m.id}
+                    type="button"
+                    disabled={!m.available}
+                    className={`map-card${mapId === m.id ? ' is-selected' : ''}${!m.available ? ' is-disabled' : ''}`}
+                    onClick={() => m.available && setMapId(m.id)}
+                  >
+                    <div className="map-card-top">
+                      <span className="map-card-name">{mName}</span>
+                      <span className="map-card-badge">
+                        {m.available ? t('mapActive') : t('mapSoon')}
+                      </span>
+                      <InfoTip text={mapDesc(m.id)} label={`${mName} ${t('infoSuffix')}`} />
+                    </div>
+                  </button>
+                );
+              })}
             </div>
           </div>
 
           {/* Quick Templates */}
           <div className="setup-section">
             <div className="section-header">
-              <h3 className="section-title">Starting Plans</h3>
+              <h3 className="section-title">{t('startingPlans')}</h3>
             </div>
             <div className="preset-grid">
               <button type="button" className="preset-pill" onClick={() => applyTemplate('balanced')}>
-                All Species Zoo
+                {t('planBalanced')}
               </button>
               <button type="button" className="preset-pill" onClick={() => applyTemplate('classic6')}>
-                Classic 6 Races
+                {t('planClassic6')}
               </button>
               <button type="button" className="preset-pill" onClick={() => applyTemplate('predators')}>
-                Hunters &amp; Parasites
+                {t('planPredators')}
               </button>
               <button type="button" className="preset-pill" onClick={() => applyTemplate('viral-lab')}>
-                Viral Outbreak Lab
+                {t('planViralLab')}
               </button>
               <button type="button" className="preset-pill" onClick={() => applyTemplate('blank')}>
-                Blank Slate (0)
+                {t('planBlank')}
               </button>
             </div>
           </div>
@@ -265,9 +268,9 @@ export const WorldSetupModal: React.FC<WorldSetupModalProps> = ({
           {/* Section 1: Single-Celled Organisms */}
           <div className="setup-section">
             <div className="section-header">
-              <h3 className="section-title">Single-Celled Organisms</h3>
+              <h3 className="section-title">{t('singleCelledOrganisms')}</h3>
               <span className="section-meta">
-                {totals.orgs} orgs &middot; ~{totals.dots.toLocaleString()} dots
+                {totals.orgs} {t('orgs')} &middot; ~{totals.dots.toLocaleString()} {t('dots')}
               </span>
             </div>
             <div className="setup-species-grid">
@@ -275,8 +278,9 @@ export const WorldSetupModal: React.FC<WorldSetupModalProps> = ({
                 const count = counts[g.id] ?? 0;
                 const included = count > 0;
                 const race = RACES[g.race];
-                const summary = GENOME_SUMMARIES[g.id] ?? (g.isCustom ? 'Custom designed organism.' : race.summary);
-                const tipText = `${race.name}: ${summary}`;
+                const gName = speciesName(g.id, g.name);
+                const summary = speciesSummary(g.id, g.isCustom, g.race);
+                const tipText = `${raceName(g.race)}: ${summary}`;
                 return (
                   <div
                     key={g.id}
@@ -298,10 +302,10 @@ export const WorldSetupModal: React.FC<WorldSetupModalProps> = ({
                           className="swatch-dot"
                           style={{ backgroundColor: race.accentHex, borderColor: 'rgba(255,255,255,0.45)' }}
                         />
-                        <span className="setup-species-name">{g.name}</span>
+                        <span className="setup-species-name">{gName}</span>
                       </label>
                       <span className="setup-species-val">{count}</span>
-                      <InfoTip text={tipText} label={`${g.name} info`} />
+                      <InfoTip text={tipText} label={`${gName} ${t('infoSuffix')}`} />
                     </div>
                     <input
                       type="range"
@@ -326,7 +330,7 @@ export const WorldSetupModal: React.FC<WorldSetupModalProps> = ({
               <div className="slider-field">
                 <div className="slider-label-row">
                   <label className="slider-label" htmlFor="setup-nutrients">
-                    Initial Nutrients
+                    {t('initialNutrients')}
                   </label>
                   <span className="slider-value">{initialNutrients}</span>
                 </div>
@@ -344,7 +348,7 @@ export const WorldSetupModal: React.FC<WorldSetupModalProps> = ({
               <div className="slider-field">
                 <div className="slider-label-row">
                   <label className="slider-label" htmlFor="setup-cap">
-                    Population Cap
+                    {t('populationCap')}
                   </label>
                   <span className="slider-value">{carryingCapacity.toLocaleString()}</span>
                 </div>
@@ -365,20 +369,20 @@ export const WorldSetupModal: React.FC<WorldSetupModalProps> = ({
           {/* Section 2: Acellular Viruses (Explicitly Separated) */}
           <div className="setup-section">
             <div className="section-header">
-              <h3 className="section-title">Viruses</h3>
+              <h3 className="section-title">{t('viruses')}</h3>
               <label className="toggle-chip" style={{ padding: '3px 8px' }}>
                 <input
                   type="checkbox"
                   checked={virusesEnabled}
                   onChange={(e) => setVirusesEnabled(e.target.checked)}
                 />
-                <span>Natural Outbreaks</span>
+                <span>{t('naturalOutbreaks')}</span>
               </label>
             </div>
             <div className="slider-field" style={{ marginBottom: 4 }}>
               <div className="slider-label-row">
                 <label className="slider-label" htmlFor="setup-max-virions">
-                  Max Viruses
+                  {t('maxViruses')}
                 </label>
                 <span className="slider-value">{maxVirions}</span>
               </div>
@@ -403,12 +407,12 @@ export const WorldSetupModal: React.FC<WorldSetupModalProps> = ({
                       onChange={(e) => setLyticEnabled(e.target.checked)}
                     />
                     <span className="swatch-dot" style={{ backgroundColor: '#A3E635', borderColor: '#EC4899' }} />
-                    <span className="setup-species-name">Lytic Phage</span>
+                    <span className="setup-species-name">{t('lyticPhage')}</span>
                   </label>
                   <span className="setup-species-val">{lyticEnabled ? lyticCount : 0}</span>
                   <InfoTip
-                    text="Rapidly infects dominant races and bursts hosts back into nutrients."
-                    label="Lytic Phage info"
+                    text={t('lyticPhageTip')}
+                    label={`${t('lyticPhage')} ${t('infoSuffix')}`}
                   />
                 </div>
                 <input
@@ -422,7 +426,7 @@ export const WorldSetupModal: React.FC<WorldSetupModalProps> = ({
                   onChange={(e) => setLyticCount(parseInt(e.target.value, 10))}
                 />
                 <label className="setup-target-row">
-                  <span>Target Race</span>
+                  <span>{t('targetRace')}</span>
                   <select
                     className="setup-select"
                     value={lyticTarget}
@@ -433,10 +437,10 @@ export const WorldSetupModal: React.FC<WorldSetupModalProps> = ({
                       )
                     }
                   >
-                    <option value="auto">Auto (Dominant)</option>
+                    <option value="auto">{t('autoDominant')}</option>
                     {RACES.map((r) => (
                       <option key={r.id} value={r.id}>
-                        {r.name}
+                        {raceName(r.id)}
                       </option>
                     ))}
                   </select>
@@ -452,12 +456,12 @@ export const WorldSetupModal: React.FC<WorldSetupModalProps> = ({
                       onChange={(e) => setTempEnabled(e.target.checked)}
                     />
                     <span className="swatch-dot" style={{ backgroundColor: '#8B5CF6', borderColor: '#38BDF8' }} />
-                    <span className="setup-species-name">Temperate Virus</span>
+                    <span className="setup-species-name">{t('temperateVirus')}</span>
                   </label>
                   <span className="setup-species-val">{tempEnabled ? tempCount : 0}</span>
                   <InfoTip
-                    text="Hides silently inside host DNA across generations and erupts under heat, toxicity, or starvation."
-                    label="Temperate Virus info"
+                    text={t('temperateVirusTip')}
+                    label={`${t('temperateVirus')} ${t('infoSuffix')}`}
                   />
                 </div>
                 <input
@@ -471,7 +475,7 @@ export const WorldSetupModal: React.FC<WorldSetupModalProps> = ({
                   onChange={(e) => setTempCount(parseInt(e.target.value, 10))}
                 />
                 <label className="setup-target-row">
-                  <span>Target Race</span>
+                  <span>{t('targetRace')}</span>
                   <select
                     className="setup-select"
                     value={tempTarget}
@@ -482,10 +486,10 @@ export const WorldSetupModal: React.FC<WorldSetupModalProps> = ({
                       )
                     }
                   >
-                    <option value="auto">Auto (Dominant)</option>
+                    <option value="auto">{t('autoDominant')}</option>
                     {RACES.map((r) => (
                       <option key={r.id} value={r.id}>
-                        {r.name}
+                        {raceName(r.id)}
                       </option>
                     ))}
                   </select>
@@ -497,17 +501,18 @@ export const WorldSetupModal: React.FC<WorldSetupModalProps> = ({
 
         <div className="world-setup-footer">
           <span className="matrix-hint">
-            Plan: {totals.orgs} cells &middot; {initialNutrients} food &middot; {totals.virs} virions
+            {t('planPrefix')}: {totals.orgs} {t('cells')} &middot; {initialNutrients} {t('food')} &middot;{' '}
+            {totals.virs} {t('virionsLower')}
           </span>
           <div className="btn-row">
             <button type="button" className="btn btn-compact" onClick={onQuickReset}>
-              Quick Reset
+              {t('quickReset')}
             </button>
             <button type="button" className="btn btn-compact" onClick={onClose}>
-              Cancel
+              {t('cancel')}
             </button>
             <button type="button" className="btn btn-primary btn-compact" onClick={handleLaunch}>
-              Launch Simulation
+              {t('launchSimulation')}
             </button>
           </div>
         </div>
