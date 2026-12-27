@@ -133,7 +133,7 @@ describe('Config: Palette & Presets', () => {
     expect(DEFAULT_SIM_PARAMS.bioEnabled).toBe(true);
     expect(DEFAULT_SIM_PARAMS.biomesEnabled).toBe(true);
     expect(DEFAULT_SIM_PARAMS.currentStrength).toBeCloseTo(1.0, 5);
-    expect(DEFAULT_OPTICS_PARAMS.focalDepth).toBe(0.5);
+    expect(DEFAULT_OPTICS_PARAMS.focalDepth).toBe(0.9);
     expect(DEFAULT_OPTICS_PARAMS.showBonds).toBe(true);
     expect(PRESETS.map((p) => p.id)).toEqual([
       'ecosystem',
@@ -247,7 +247,13 @@ describe('ParticleEngine: 3D Force Law, Damping & Timestep', () => {
 
   it('applies exponential viscous damping and clamps dt <= 0.033', () => {
     const engine = new ParticleEngine(1280, 720);
-    engine.updateParams({ forceStrength: 0, viscosity: 0.55, biomesEnabled: false, bioEnabled: false });
+    engine.updateParams({
+      forceStrength: 0,
+      viscosity: 0.55,
+      biomesEnabled: false,
+      bioEnabled: false,
+      obstaclesEnabled: false,
+    });
     engine.setTotalParticles(1);
     const { depth: D } = engine.getWorldSize();
     const buffers = engine.getBuffers();

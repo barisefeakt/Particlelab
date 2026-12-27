@@ -11,6 +11,7 @@ import {
 } from './render/camera';
 import { WebGLRenderer } from './render/renderer';
 import { SimClient } from './sim/simClient';
+import { loadSavedGenomes, persistSavedGenomes, toggleAppFullscreen } from './platform/storage';
 import type {
   CameraState,
   GrabState,
@@ -18,8 +19,11 @@ import type {
   OpticsParams,
   OrganismArchetypeId,
   OrganismGenome,
+  RaceId,
   SimMode,
   SimParams,
+  VirusKind,
+  WorldSetupConfig,
 } from './sim/types';
 import { App, type SimControllerApi } from './ui/App';
 import './ui/styles.css';
@@ -49,6 +53,7 @@ export class SimController implements SimControllerApi {
   private spaceHeld = false;
   private inspectedOrgId: number | null = null;
   private followInspected = false;
+  private highlightedRace: RaceId | null = null;
   private grabState: GrabState = {
     active: false,
     count: 0,
@@ -84,6 +89,13 @@ export class SimController implements SimControllerApi {
 
     this.bindResizeHandlers();
     this.bindCameraHandlers();
+    void loadSavedGenomes().then((saved) => {
+      if (this.disposed || saved.length === 0) return;
+      for (const g of saved) {
+        this.client.saveCustomGenome(g);
+      }
+      this.notifyNow();
+    });
   }
 
   public start(): void {
@@ -147,6 +159,14 @@ export class SimController implements SimControllerApi {
     this.notifyNow();
   }
 
+  public setHighlightedRace(race: RaceId | null): void {
+    this.highlightedRace = race;
+  }
+
+  public getHighlightedRace(): RaceId | null {
+    return this.highlightedRace;
+  }
+
   public setPaused(paused: boolean): void {
     this.client.updateParams({ paused });
     this.notifyNow();
@@ -176,6 +196,21 @@ export class SimController implements SimControllerApi {
   public resetOptics(): void {
     Object.assign(this.optics, DEFAULT_OPTICS_PARAMS);
     this.emitSnapshot();
+  }
+
+  public resetWorldSettings(): void {
+    this.client.resetWorldSettings();
+    Object.assign(this.optics, DEFAULT_OPTICS_PARAMS);
+    const world = this.client.getWorldSize();
+    const norm = normalizeCameraPosition(
+      this.camera.x,
+      this.camera.y,
+      world.width,
+      world.height,
+      this.client.getBoundaryMode()
+    );
+    this.camera = { x: norm.x, y: norm.y, zoom: this.camera.zoom };
+    this.notifyNow();
   }
 
   public setMatrixValue(row: number, col: number, value: number): void {
@@ -210,6 +245,13 @@ export class SimController implements SimControllerApi {
     this.notifyNow();
   }
 
+  public launchCustomWorld(config: WorldSetupConfig): void {
+    this.inspectedOrgId = null;
+    this.followInspected = false;
+    this.client.launchCustomWorld(config);
+    this.notifyNow();
+  }
+
   public addSpecies(): void {
     this.client.addSpecies();
     this.notifyNow();
@@ -227,6 +269,11 @@ export class SimController implements SimControllerApi {
 
   public redistributeEvenly(): void {
     this.client.redistributeEvenly();
+    this.notifyNow();
+  }
+
+  public spawnVirus(kind: VirusKind = 'lytic'): void {
+    this.client.spawnVirus(this.camera.x, this.camera.y, undefined, 14, kind);
     this.notifyNow();
   }
 
@@ -294,11 +341,16 @@ export class SimController implements SimControllerApi {
 
   public saveCustomGenome(genome: OrganismGenome): void {
     this.client.saveCustomGenome(genome);
+    const list = this.getSnapshot().customGenomes.filter((g) => g.id !== genome.id);
+    list.push(genome);
+    void persistSavedGenomes(list);
     this.notifyNow();
   }
 
   public deleteCustomGenome(id: string): void {
     this.client.deleteCustomGenome(id);
+    const list = this.getSnapshot().customGenomes.filter((g) => g.id !== id);
+    void persistSavedGenomes(list);
     this.notifyNow();
   }
 
@@ -562,6 +614,11 @@ export class SimController implements SimControllerApi {
 
   private readonly handleKeyDown = (e: KeyboardEvent): void => {
     if (this.disposed) return;
+    if (e.key === 'F11') {
+      e.preventDefault();
+      void toggleAppFullscreen();
+      return;
+    }
     const target = e.target;
     if (
       target instanceof HTMLInputElement ||
@@ -730,9 +787,13 @@ export class SimController implements SimControllerApi {
           lightExposure: frame.lightExposure,
           toxicity: frame.toxicity,
           obstaclesEnabled: frame.obstaclesEnabled,
+          mapId: frame.mapId,
+          highlightedRace: this.highlightedRace ?? -1,
         },
         frame.biteBursts,
-        frame.biteBurstCount
+        frame.biteBurstCount,
+        frame.virions,
+        frame.virionCount
       );
     }
 

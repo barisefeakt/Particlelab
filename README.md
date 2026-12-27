@@ -1,58 +1,54 @@
-# ParticleLab — Microscopic 3D Particle Life
+# ParticleLab
 
-A real-time **3D top-down Particle Life simulation** rendered as a microscopic fluid slide in a stylized bioluminescent Kurzgesagt aesthetic. Built with TypeScript, React, and custom WebGL2 / GLSL ES 3.00 instanced SDF shaders.
+A real-time **3D cellular evolution & microbiology ecosystem simulator** rendered with TypeScript, React, custom WebGL2 / GLSL ES 3.00 procedural shaders, and packaged natively for Windows with **Tauri v2**.
 
-## Phase 1 Features
+## Features
 
-- **3D Particle Life Physics (`src/sim/`):**
-  - Structure-of-Arrays (`Float32Array` / `Uint8Array`) particle buffers up to `8,000` cells.
-  - 3D piecewise force law with universal short-range core repulsion ($\beta \in [0.15, 0.45]$) and asymmetric $N \times N$ species attraction/repulsion matrix ($M[t_i][t_j] \in [-1, 1]$).
-  - Exponential viscous fluid damping ($\mu = 0.5^{\Delta t / t_{\text{half}}}$) with clamped timesteps ($\Delta t \le 0.033\text{s}$).
-  - Toggleable **Wrap X/Y** (toroidal minimum-image interactions) or **Soft Walls** on $X/Y$, paired with strict **Soft Wall** containment on $Z$ (no $Z$-teleportation).
-  - Pre-allocated zero-GC 3D uniform spatial hash grid (`SpatialGrid`) supporting smooth 60 FPS simulation at 2,000+ active particles.
-- **Procedural Microscopic WebGL2 Renderer (`src/render/`):**
-  - Deep midnight indigo fluid background (`#16142B`), radial vignette (`#0E0C1D`), subtle center glow (`#1F1B3A`), and out-of-focus background micro-specks (`#2B2654`).
-  - Zero external image or font dependencies — all cell membranes, wobbling cytoplasm, contrasting offset nuclei, and organelle granules are computed analytically in GLSL.
-  - Frame-by-frame zero-GC radix Z-sort (`sortParticlesByZ`) and continuous depth-of-field curves for scale, fog, analytical SDF edge blur, and transparent foreground shells revealing internal organelles and deeper layers.
-- **Interactive Dark-Glass HUD (`src/ui/`):**
-  - Collapsible top-right drawer with an always-visible status pill (`species · cells · FPS`).
-  - **Species Management:** Add (`+`, up to 8) and remove (`-`, down to 1) species with clean SoA compaction, per-type count adjustments (`-25` / `+25` / slider), and `Even Split`.
-  - **Live Interaction Matrix & Presets:** Drag any matrix cell to scrub values in `[-1, +1]` in real time, click for a precision slider + `Zero`, or use `Randomize`, `Symmetrize`, `Zero All`, and 5 curated presets (*Symbiosis*, *Predator-Prey*, *Cellular Chains*, *Mitosis Clusters*, *Micro-Swarm*).
-  - **Physics & Microscope Optics:** `Play / Pause`, `Reset Positions`, `Total Particle Count`, `Force Strength`, `Interaction Radius`, `Core Repulsion`, `Fluid Viscosity`, `Boundary Mode`, `Focal Depth`, `Foreground Transparency`, and `Depth Blur Intensity`.
+- **6 Biological Races & 23+ Species:** Plants, Archaea, Fungi, Bacteria, Protists, and Fauna — each with race-exclusive organelles (`Chloroplast`, `Chemosynth`, `Hypha`, `Toxin`, `Vacuole`, `Synapse`), universal structural roles (`Core`, `Membrane`, `Muscle`, `Mouth`, `Sensor`, `Armor`, `Anchor`/Root, `Link`), innate resistances, and a 6×6 race diplomacy matrix.
+- **True Evolution & Genetics:** Offspring inherit mutated body layouts, bond stiffness, thrust/wave speed, neural steering instincts (`food`, `prey`, `threat`, `trail`, `light`, `wall`), viral resistance, preferred temperature (`optTemp`), and toxin resistance (`toxResist`) — with sexual crossover, speciation lineages, endosymbiosis, and patterned multicellularity (`chain`, `branch`, `ring`).
+- **4 Distinct Playable Maps:**
+  - **Archipelago Basin** — caves, sunlit shallow ponds, thermal rifts & abyssal trenches.
+  - **Tidal Atoll & Reef** — circular shallow lagoon, 4 tidal nutrient gates & deep outer abyss.
+  - **Abyssal Caves** — tight negative-space rock tunnels linking 3 big underground caverns, dim light & mild toxicity.
+  - **Glacial Crystal Rift** — sub-zero sharp crystalline spires, branched ice clusters & brisk meltwater channels.
+- **Cell & Genome Designer:** Interactive pan/zoom canvas with drag-dots, `Place` / `Bond` / `Cut` / `Delete` tools, `Auto-Brace`, climate/neural trait sliders, **persistent save slots** (`custom_genomes.json` in OS app data under Tauri, `localStorage` in browser), and compact **`PLAB1:` share codes** for exporting and importing cells.
+- **Acellular Viruses & Ecology:** Toggleable lytic and temperate (lysogenic) phage viruses with immunity, kill-the-winner outbreaks, Day/Night & seasonal cycles, and rock-mineral root harvesting.
+- **100% Procedural & Offline:** Zero external image/font fetches, strict local-only CSP, zero telemetry, and a dedicated Web Worker simulation loop running thousands of dots smoothly.
+
+## Controls
+
+- **Left-click** an organism to inspect (with optional live `Follow` camera).
+- **Left-drag** to grab and carry a 3D region of particles at depth.
+- **Right-drag** (or `WASD` / Arrow keys) to pan the camera; **Mouse wheel** or `+` / `-` to zoom; `R` / `0` to reset view.
+- **`[` / `]`** to adjust simulation speed (`0.5×` – `8×`).
+- **`F11`** to toggle fullscreen.
+- Click any **Race card** in *Biology & Evolution* to spotlight that race and dim the rest of the world.
 
 ## Commands
 
-```bash
-npm install      # Install dependencies
-npm run dev      # Start Vite development server
-npm run typecheck # Run TypeScript strict typecheck (tsc --noEmit)
-npm test         # Run Vitest unit, physics, renderer & benchmark suite
-npm run build    # Typecheck and build production bundle into dist/
+```powershell
+npm.cmd install          # Install frontend dependencies
+npm.cmd run dev          # Start Vite dev server (browser)
+npm.cmd run typecheck    # Run TypeScript strict check
+npm.cmd test             # Run Vitest unit & benchmark suites
+npm.cmd run build        # Typecheck and build production bundle into dist/
+npm.cmd run tauri:dev    # Run live Tauri desktop window
+npm.cmd run tauri:build  # Build native Windows .exe / .msi / NSIS installer
 ```
+
+> **Desktop build prerequisite (Windows):** Requires [Rustup](https://rustup.rs/) and Microsoft Visual Studio C++ Build Tools (`Desktop development with C++` + Windows SDK). Built installers are written to `src-tauri/target/release/bundle/`.
 
 ## Architecture
 
 ```text
 src/
-├── main.ts                 # SimController, RAF loop, resize wiring, WebGL2 fallback & HUD mount
-├── config/
-│   ├── palette.ts          # Background tokens & 8 Kurzgesagt species color triads
-│   └── presets.ts          # 5 curated NxN presets & default SimParams / OpticsParams
-├── sim/
-│   ├── types.ts            # Shared constants & typed contracts
-│   ├── spatialGrid.ts      # Pre-allocated 3D uniform spatial hash grid
-│   └── engine.ts           # 3D Particle Life engine, boundaries & species compaction
-├── render/
-│   ├── shaders/            # GLSL ES 3.00 background, speck, and procedural cell shaders
-│   └── renderer.ts         # WebGL2 instanced renderer, radix Z-sort & depth curves
-└── ui/
-    ├── styles.css          # Dark-glass HUD styling & system typography
-    ├── SpeciesBar.tsx      # Species chips, +/- management & per-type count controls
-    ├── MatrixEditor.tsx    # Interactive NxN matrix scrubbing, precision slider & presets
-    ├── ControlPanel.tsx    # Collapsible HUD panel for transport, physics & optics
-    └── App.tsx             # React state bridge subscribed to SimController
+├── main.ts                 # SimController, camera/grab loop, F11 fullscreen & persistence wiring
+├── platform/storage.ts     # Tauri IPC / localStorage save slots, PLAB1 share codes & fullscreen
+├── config/                 # Palette tokens & balanced ecosystem presets
+├── sim/                    # SoA particle engine, spatial grid, terrain SDFs, biomes, genomes, races & worker
+├── render/                 # WebGL2 instanced renderer & GLSL ES 3.00 shaders (zero textures)
+└── ui/                     # ControlPanel, CellDesignerModal, WorldSetupModal, InfoTip & PopulationChart
+src-tauri/
+├── src/lib.rs              # Hardened Tauri commands (load/save custom genomes, toggle_fullscreen)
+└── tauri.conf.json         # Strict CSP, window config & bundle metadata
 ```
-
-## Scope Boundary (Phase 1)
-
-Phase 1 focuses strictly on classic 3D Particle Life kinematics with a locked top-down microscope camera. Metabolism, energy/hunger, cell death, reproduction/mitosis simulation logic, genetics/mutation, chemical signaling networks, and free-fly 3D orbital camera controls are intentionally out of scope.

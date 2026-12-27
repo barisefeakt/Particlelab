@@ -15,6 +15,8 @@ export const ROLE_LABELS: readonly string[] = [
   'Toxin',
   'Root',
   'Link',
+  'Vacuole',
+  'Synapse',
 ];
 
 export const ROLE_DESCRIPTIONS: readonly string[] = [
@@ -29,8 +31,10 @@ export const ROLE_DESCRIPTIONS: readonly string[] = [
   'Archaea exclusive: chemosynthesizes heat energy near Thermal Vents.',
   'Fungi exclusive: decomposes distant nutrients & dying biomass.',
   'Bacteria exclusive: boosts burst speed & siphoning against rivals.',
-  'Latches onto rock/cave surfaces, resists currents, and extracts surface minerals.',
+  'Latches onto rock/cave surfaces, extracts mineral-vein energy, and draws in wall-trapped nutrients (uprooted Plant/Fungi flora weaken).',
   'Locks physically with kin or same-race Link dots to form branching coral and multicellular colonies.',
+  'Protist exclusive: engulfs nearby nutrients, cuts upkeep, and boosts endosymbiosis 3×.',
+  'Fauna exclusive: amplifies sight, coordinated hunting lunges, and multicellular steering.',
 ];
 
 export const ROLE_MASS: readonly number[] = [
@@ -47,6 +51,8 @@ export const ROLE_MASS: readonly number[] = [
   0.95, // 10 Toxin
   1.4,  // 11 Root / Anchor
   1.15, // 12 Link (colonial adhesion junction)
+  1.05, // 13 Vacuole (Protist phagocytosis)
+  0.90, // 14 Synapse (Fauna neural coordination)
 ];
 
 export interface BlueprintNode {

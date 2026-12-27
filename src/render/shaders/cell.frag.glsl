@@ -5,12 +5,15 @@ in vec2 vUV;
 in float vDepthNorm;
 in float vType;
 in float vHighlight;
+in float vRaceTint;
 
 uniform float uFocalDepth;
 uniform float uFgTransparency;
 uniform float uDepthBlurIntensity;
+uniform float uHighlightRace;
 uniform vec3 uBgBase;
-uniform vec3 uMembraneColors[21];
+uniform vec3 uMembraneColors[27];
+uniform vec3 uRaceColors[6];
 
 out vec4 fragColor;
 
@@ -35,8 +38,16 @@ void main() {
     0.96
   );
 
-  int idx = clamp(int(floor(vType + 0.5)), 0, 20);
-  vec3 dotCol = mix(uMembraneColors[idx], uBgBase, fog);
+  int idx = clamp(int(floor(vType + 0.5)), 0, 26);
+  vec3 baseCol = uMembraneColors[idx];
+  int dotRace = -1;
+  if (vRaceTint >= 9.5) {
+    dotRace = clamp(int(floor(vRaceTint - 10.0 + 0.5)), 0, 5);
+    baseCol = mix(baseCol, uRaceColors[dotRace], 0.38);
+  } else if (vRaceTint >= -0.5) {
+    dotRace = clamp(int(floor(vRaceTint + 0.5)), 0, 5);
+  }
+  vec3 dotCol = mix(baseCol, uBgBase, fog);
 
   // Crisp direct circular dot (outer glow halo removed; full vivid color restored)
   float aaSoft = max(edgeSoft, fwidth(distRaw) * 0.75);
@@ -54,6 +65,18 @@ void main() {
   } else if (vHighlight > 0.5) {
     float rim = smoothstep(0.66, 0.92, distRaw);
     finalDotCol = mix(finalDotCol, vec3(1.0), rim * 0.55);
+  }
+
+  if (uHighlightRace >= -0.5) {
+    int hRace = int(floor(uHighlightRace + 0.5));
+    if (dotRace != hRace) {
+      float luma = dot(finalDotCol, vec3(0.299, 0.587, 0.114));
+      finalDotCol = mix(finalDotCol, vec3(luma), 0.82) * 0.42;
+      alphaShell *= 0.24;
+    } else {
+      finalDotCol = mix(finalDotCol, vec3(1.0), 0.08);
+      alphaShell = max(alphaShell, 0.92);
+    }
   }
 
   float dotA = dotCov * alphaShell * quadMask;

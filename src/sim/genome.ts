@@ -1,27 +1,34 @@
-import { getRaceAllowedRoles } from './races';
+import { countSymbiontBits, getExclusiveRoleBit, getRaceAllowedRoles } from './races';
 import {
+  type CellSpecialization,
+  type ColonyPattern,
   type GenomeBrain,
   type GenomeEdge,
   type GenomeNode,
   type GenomeTraits,
   type OrganismArchetypeId,
   type OrganismGenome,
+  RACE_ANIMAL,
   RACE_ARCHAEA,
   RACE_BACTERIA,
   RACE_FUNGI,
   RACE_PLANT,
+  RACE_PROTIST,
   ROLE_ANCHOR,
   ROLE_ARMOR,
   ROLE_CHEMOSYNTH,
   ROLE_CHLOROPLAST,
   ROLE_CORE,
+  ROLE_COUNT,
   ROLE_HYPHA,
   ROLE_LINK,
   ROLE_MEMBRANE,
   ROLE_MOUTH,
   ROLE_MUSCLE,
   ROLE_SENSOR,
+  ROLE_SYNAPSE,
   ROLE_TOXIN,
+  ROLE_VACUOLE,
 } from './types';
 
 function clamp(v: number, min: number, max: number): number {
@@ -88,8 +95,8 @@ export const STARTER_GENOMES: readonly OrganismGenome[] = [
     traits: {
       thrustMul: 0.55,
       waveFreqMul: 0.75,
-      budThreshold: 1.32,
-      metabolismMul: 0.85,
+      budThreshold: 1.38,
+      metabolismMul: 0.90,
       sensorRangeMul: 0.9,
       stiffnessBase: 410,
     },
@@ -136,6 +143,8 @@ export const STARTER_GENOMES: readonly OrganismGenome[] = [
       metabolismMul: 0.88,
       sensorRangeMul: 1.0,
       stiffnessBase: 480,
+      optTemp: 52,
+      toxResist: 0.40,
     },
     brain: {
       foodWeight: 0.3,
@@ -153,6 +162,8 @@ export const STARTER_GENOMES: readonly OrganismGenome[] = [
     lineageId: 3,
     generation: 1,
     mutationCount: 0,
+    colonyPattern: 'chain',
+    colonyMaxSize: 5,
     nodes: scaleNodes([
       { dx: 0, dy: 0, dz: 0, role: ROLE_CORE },
       { dx: 18, dy: 0, dz: 1, role: ROLE_LINK },
@@ -161,7 +172,7 @@ export const STARTER_GENOMES: readonly OrganismGenome[] = [
       { dx: 38, dy: 8, dz: 2, role: ROLE_HYPHA },
       { dx: 36, dy: -12, dz: -2, role: ROLE_HYPHA },
       { dx: -26, dy: 30, dz: 2, role: ROLE_HYPHA },
-      { dx: -36, dy: 12, dz: -2, role: ROLE_HYPHA },
+      { dx: -36, dy: 12, dz: -2, role: ROLE_LINK },
       { dx: -26, dy: -30, dz: -1, role: ROLE_HYPHA },
       { dx: -36, dy: -12, dz: 2, role: ROLE_HYPHA },
     ]),
@@ -176,8 +187,8 @@ export const STARTER_GENOMES: readonly OrganismGenome[] = [
     traits: {
       thrustMul: 0.72,
       waveFreqMul: 0.9,
-      budThreshold: 1.34,
-      metabolismMul: 0.86,
+      budThreshold: 1.26,
+      metabolismMul: 0.78,
       sensorRangeMul: 1.15,
       stiffnessBase: 395,
     },
@@ -221,8 +232,8 @@ export const STARTER_GENOMES: readonly OrganismGenome[] = [
     traits: {
       thrustMul: 1.0,
       waveFreqMul: 1.05,
-      budThreshold: 1.35,
-      metabolismMul: 1.0,
+      budThreshold: 1.26,
+      metabolismMul: 0.88,
       sensorRangeMul: 1.05,
       stiffnessBase: 430,
     },
@@ -238,7 +249,7 @@ export const STARTER_GENOMES: readonly OrganismGenome[] = [
   {
     id: 'apex-hunter',
     name: 'Apex Hunter',
-    race: RACE_BACTERIA,
+    race: RACE_ANIMAL,
     lineageId: 5,
     generation: 1,
     mutationCount: 0,
@@ -247,13 +258,13 @@ export const STARTER_GENOMES: readonly OrganismGenome[] = [
       { dx: 30, dy: -12, dz: -2, role: ROLE_MOUTH },
       { dx: 18, dy: 26, dz: 3, role: ROLE_SENSOR },
       { dx: 18, dy: -26, dz: -3, role: ROLE_SENSOR },
-      { dx: 14, dy: 0, dz: 0, role: ROLE_TOXIN },
+      { dx: 14, dy: 0, dz: 0, role: ROLE_SYNAPSE },
       { dx: 2, dy: 18, dz: 2, role: ROLE_ARMOR },
       { dx: 2, dy: -18, dz: -2, role: ROLE_ARMOR },
       { dx: -4, dy: 0, dz: 0, role: ROLE_CORE },
       { dx: -18, dy: 12, dz: 1, role: ROLE_MEMBRANE },
       { dx: -18, dy: -12, dz: -1, role: ROLE_MEMBRANE },
-      { dx: -24, dy: 0, dz: 0, role: ROLE_TOXIN },
+      { dx: -24, dy: 0, dz: 0, role: ROLE_SYNAPSE },
       { dx: -36, dy: 14, dz: 2, role: ROLE_MUSCLE },
       { dx: -36, dy: -14, dz: -2, role: ROLE_MUSCLE },
     ]),
@@ -270,8 +281,8 @@ export const STARTER_GENOMES: readonly OrganismGenome[] = [
     traits: {
       thrustMul: 1.42,
       waveFreqMul: 1.25,
-      budThreshold: 1.42,
-      metabolismMul: 1.28,
+      budThreshold: 1.32,
+      metabolismMul: 1.08,
       sensorRangeMul: 1.25,
       stiffnessBase: 470,
     },
@@ -287,23 +298,25 @@ export const STARTER_GENOMES: readonly OrganismGenome[] = [
   {
     id: 'crawler-worm',
     name: 'Crawler Worm',
-    race: RACE_BACTERIA,
+    race: RACE_ANIMAL,
     lineageId: 6,
     generation: 1,
     mutationCount: 0,
+    colonyPattern: 'chain',
+    colonyMaxSize: 4,
     nodes: scaleNodes([
-      { dx: 44, dy: 0, dz: 0, role: ROLE_SENSOR },
+      { dx: 44, dy: 0, dz: 0, role: ROLE_LINK },
       { dx: 30, dy: 9, dz: 1, role: ROLE_MOUTH },
-      { dx: 30, dy: -9, dz: -1, role: ROLE_MEMBRANE },
-      { dx: 14, dy: 10, dz: 2, role: ROLE_MEMBRANE },
+      { dx: 30, dy: -9, dz: -1, role: ROLE_SENSOR },
+      { dx: 14, dy: 10, dz: 2, role: ROLE_SYNAPSE },
       { dx: 14, dy: -10, dz: -2, role: ROLE_MEMBRANE },
       { dx: -2, dy: 0, dz: 0, role: ROLE_CORE },
       { dx: -16, dy: 10, dz: -1, role: ROLE_MUSCLE },
       { dx: -16, dy: -10, dz: 1, role: ROLE_MUSCLE },
       { dx: -32, dy: 9, dz: 2, role: ROLE_MEMBRANE },
-      { dx: -32, dy: -9, dz: -2, role: ROLE_MEMBRANE },
+      { dx: -32, dy: -9, dz: -2, role: ROLE_SYNAPSE },
       { dx: -46, dy: 7, dz: 0, role: ROLE_MUSCLE },
-      { dx: -46, dy: -7, dz: 0, role: ROLE_MUSCLE },
+      { dx: -46, dy: -7, dz: 0, role: ROLE_LINK },
     ]),
     edges: [
       [0, 1, 1.0], [0, 2, 1.0], [1, 2, 0.95],
@@ -317,7 +330,7 @@ export const STARTER_GENOMES: readonly OrganismGenome[] = [
     traits: {
       thrustMul: 1.05,
       waveFreqMul: 1.4,
-      budThreshold: 1.38,
+      budThreshold: 1.26,
       metabolismMul: 1.05,
       sensorRangeMul: 1.0,
       stiffnessBase: 420,
@@ -385,6 +398,8 @@ export const STARTER_GENOMES: readonly OrganismGenome[] = [
     lineageId: 9,
     generation: 1,
     mutationCount: 0,
+    colonyPattern: 'branch',
+    colonyMaxSize: 5,
     nodes: scaleNodes([
       { dx: 0, dy: 0, dz: 0, role: ROLE_CORE },
       { dx: -26, dy: 0, dz: 0, role: ROLE_ANCHOR },
@@ -422,6 +437,643 @@ export const STARTER_GENOMES: readonly OrganismGenome[] = [
       wallWeight: 0.85,
     },
   },
+  // 8: Ciliate Feeder — fast filter-feeding protist with feeding vortex pulling free nutrients inward
+  {
+    id: 'ciliate-feeder',
+    name: 'Ciliate Feeder',
+    race: RACE_PROTIST,
+    lineageId: 10,
+    generation: 1,
+    mutationCount: 0,
+    specialization: 'ciliate',
+    nodes: scaleNodes([
+      { dx: 0, dy: 0, dz: 0, role: ROLE_CORE },
+      { dx: 22, dy: 0, dz: 1, role: ROLE_MOUTH },
+      { dx: 12, dy: 18, dz: 2, role: ROLE_SENSOR },
+      { dx: 12, dy: -18, dz: -2, role: ROLE_VACUOLE },
+      { dx: -10, dy: 20, dz: -1, role: ROLE_MUSCLE },
+      { dx: -10, dy: -20, dz: 1, role: ROLE_MUSCLE },
+      { dx: -24, dy: 10, dz: 2, role: ROLE_MUSCLE },
+      { dx: -24, dy: -10, dz: -2, role: ROLE_MUSCLE },
+      { dx: 24, dy: 12, dz: -1, role: ROLE_MEMBRANE },
+      { dx: 24, dy: -12, dz: 1, role: ROLE_MOUTH },
+    ]),
+    edges: [
+      [0, 1, 1.05], [0, 2, 1.0], [0, 3, 1.0], [0, 4, 1.0], [0, 5, 1.0], [0, 6, 1.0], [0, 7, 1.0],
+      [1, 8, 0.95], [1, 9, 0.95], [2, 8, 0.95], [3, 9, 0.95],
+      [2, 4, 0.9], [4, 6, 0.95], [6, 7, 0.9], [7, 5, 0.95], [5, 3, 0.9],
+      [8, 9, 0.8],
+    ],
+    traits: {
+      thrustMul: 1.05,
+      waveFreqMul: 1.55,
+      budThreshold: 1.28,
+      metabolismMul: 0.86,
+      sensorRangeMul: 1.25,
+      stiffnessBase: 430,
+    },
+    brain: {
+      foodWeight: 1.45,
+      preyWeight: -0.25,
+      threatWeight: -1.1,
+      trailWeight: 0.35,
+      lightWeight: 0.2,
+      wallWeight: -0.15,
+    },
+  },
+  // 9: Cyano Filament — buoyant surface chain-forming phototroph
+  {
+    id: 'cyano-filament',
+    name: 'Cyano Filament',
+    race: RACE_PLANT,
+    lineageId: 11,
+    generation: 1,
+    mutationCount: 0,
+    specialization: 'filament',
+    colonyPattern: 'chain',
+    colonyMaxSize: 5,
+    nodes: scaleNodes([
+      { dx: -38, dy: 0, dz: 0, role: ROLE_LINK },
+      { dx: -20, dy: 8, dz: 1, role: ROLE_CHLOROPLAST },
+      { dx: -20, dy: -8, dz: -1, role: ROLE_MEMBRANE },
+      { dx: 0, dy: 0, dz: 0, role: ROLE_CORE },
+      { dx: 20, dy: 8, dz: -1, role: ROLE_MEMBRANE },
+      { dx: 20, dy: -8, dz: 1, role: ROLE_CHLOROPLAST },
+      { dx: 38, dy: 0, dz: 0, role: ROLE_LINK },
+      { dx: 0, dy: 14, dz: 2, role: ROLE_CHLOROPLAST },
+    ]),
+    edges: [
+      [0, 1, 1.05], [0, 2, 1.05], [1, 2, 0.95],
+      [1, 3, 1.05], [2, 3, 1.05], [1, 7, 0.9], [3, 7, 1.0],
+      [3, 4, 1.05], [3, 5, 1.05], [4, 5, 0.95], [4, 7, 0.9],
+      [4, 6, 1.05], [5, 6, 1.05],
+    ],
+    traits: {
+      thrustMul: 0.48,
+      waveFreqMul: 0.72,
+      budThreshold: 1.32,
+      metabolismMul: 0.84,
+      sensorRangeMul: 0.9,
+      stiffnessBase: 410,
+    },
+    brain: {
+      foodWeight: 0.25,
+      preyWeight: -0.2,
+      threatWeight: -0.2,
+      trailWeight: 0.45,
+      lightWeight: 1.35,
+      wallWeight: -0.30,
+    },
+  },
+  // 10: Slime Mold — protist that aggregates into fast migrating slugs when starving
+  {
+    id: 'slime-mold',
+    name: 'Slime Mold',
+    race: RACE_PROTIST,
+    lineageId: 12,
+    generation: 1,
+    mutationCount: 0,
+    specialization: 'slime',
+    colonyPattern: 'chain',
+    colonyMaxSize: 5,
+    nodes: scaleNodes([
+      { dx: 0, dy: 0, dz: 0, role: ROLE_CORE },
+      { dx: 22, dy: 0, dz: 1, role: ROLE_LINK },
+      { dx: 12, dy: 18, dz: 2, role: ROLE_VACUOLE },
+      { dx: 12, dy: -18, dz: -2, role: ROLE_SENSOR },
+      { dx: -16, dy: 16, dz: 1, role: ROLE_LINK },
+      { dx: -16, dy: -16, dz: -1, role: ROLE_MEMBRANE },
+      { dx: -24, dy: 0, dz: 0, role: ROLE_MUSCLE },
+      { dx: -4, dy: 2, dz: 10, role: ROLE_VACUOLE },
+    ]),
+    edges: [
+      [0, 1, 1.05], [0, 2, 1.0], [0, 3, 1.0], [0, 4, 1.0], [0, 5, 1.0], [0, 6, 1.05],
+      [1, 2, 0.9], [1, 3, 0.9], [2, 4, 0.9], [3, 5, 0.9], [4, 6, 0.95], [5, 6, 0.95],
+      [7, 0, 1.0], [7, 2, 0.7], [7, 3, 0.7], [7, 4, 0.7],
+    ],
+    traits: {
+      thrustMul: 0.92,
+      waveFreqMul: 1.0,
+      budThreshold: 1.26,
+      metabolismMul: 0.80,
+      sensorRangeMul: 1.2,
+      stiffnessBase: 390,
+    },
+    brain: {
+      foodWeight: 1.35,
+      preyWeight: -0.1,
+      threatWeight: 0.2,
+      trailWeight: 0.45,
+      lightWeight: -0.45,
+      wallWeight: 0.25,
+    },
+  },
+  // 11: Bdellovibrio — compact agile micro-parasite that latches onto larger hosts
+  {
+    id: 'bdellovibrio-parasite',
+    name: 'Bdellovibrio',
+    race: RACE_BACTERIA,
+    lineageId: 13,
+    generation: 1,
+    mutationCount: 0,
+    specialization: 'parasite',
+    nodes: scaleNodes([
+      { dx: 0, dy: 0, dz: 0, role: ROLE_CORE },
+      { dx: 18, dy: 0, dz: 0, role: ROLE_MOUTH },
+      { dx: 12, dy: 12, dz: 2, role: ROLE_SENSOR },
+      { dx: 10, dy: -12, dz: -2, role: ROLE_TOXIN },
+      { dx: -12, dy: 10, dz: -1, role: ROLE_MEMBRANE },
+      { dx: -18, dy: -4, dz: 1, role: ROLE_MUSCLE },
+    ]),
+    edges: [
+      [0, 1, 1.1], [0, 2, 1.0], [0, 3, 1.0], [0, 4, 1.0], [0, 5, 1.05],
+      [1, 2, 0.95], [1, 3, 0.95], [2, 4, 0.9], [3, 5, 0.9], [4, 5, 0.95],
+    ],
+    traits: {
+      thrustMul: 1.55,
+      waveFreqMul: 1.45,
+      budThreshold: 1.26,
+      metabolismMul: 0.96,
+      sensorRangeMul: 1.35,
+      stiffnessBase: 460,
+    },
+    brain: {
+      foodWeight: 0.2,
+      preyWeight: 1.45,
+      threatWeight: 0.45,
+      trailWeight: 0.2,
+      lightWeight: 0.0,
+      wallWeight: 0.0,
+    },
+  },
+  // 12: Silica Diatom — armored mixotrophic protist (secondary chloroplast endosymbiont)
+  {
+    id: 'silica-diatom',
+    name: 'Silica Diatom',
+    race: RACE_PROTIST,
+    lineageId: 14,
+    generation: 1,
+    mutationCount: 0,
+    specialization: 'diatom',
+    symbiontMask: 1, // assimilated Chloroplast
+    nodes: scaleNodes([
+      { dx: 0, dy: 0, dz: 0, role: ROLE_CORE },
+      { dx: 16, dy: 0, dz: 1, role: ROLE_CHLOROPLAST },
+      { dx: 0, dy: 16, dz: -1, role: ROLE_VACUOLE },
+      { dx: -16, dy: 0, dz: 1, role: ROLE_CHLOROPLAST },
+      { dx: 0, dy: -16, dz: -1, role: ROLE_VACUOLE },
+      { dx: 24, dy: 24, dz: 0, role: ROLE_ARMOR },
+      { dx: -24, dy: 24, dz: 0, role: ROLE_ARMOR },
+      { dx: -24, dy: -24, dz: 0, role: ROLE_ARMOR },
+      { dx: 24, dy: -24, dz: 0, role: ROLE_ARMOR },
+      { dx: 0, dy: 0, dz: 14, role: ROLE_SENSOR },
+    ]),
+    edges: [
+      [0, 1, 1.1], [0, 2, 1.1], [0, 3, 1.1], [0, 4, 1.1],
+      [1, 2, 0.95], [2, 3, 0.95], [3, 4, 0.95], [4, 1, 0.95],
+      [1, 5, 1.0], [2, 5, 1.0], [2, 6, 1.0], [3, 6, 1.0],
+      [3, 7, 1.0], [4, 7, 1.0], [4, 8, 1.0], [1, 8, 1.0],
+      [5, 6, 0.9], [6, 7, 0.9], [7, 8, 0.9], [8, 5, 0.9],
+      [9, 0, 1.1], [9, 1, 0.7], [9, 3, 0.7],
+    ],
+    traits: {
+      thrustMul: 0.42,
+      waveFreqMul: 0.65,
+      budThreshold: 1.36,
+      metabolismMul: 0.85,
+      sensorRangeMul: 0.95,
+      stiffnessBase: 540,
+      viralResist: 0.65,
+    },
+    brain: {
+      foodWeight: 0.15,
+      preyWeight: -0.2,
+      threatWeight: -0.1,
+      trailWeight: 0.25,
+      lightWeight: 1.15,
+      wallWeight: -0.25,
+    },
+  },
+  // 13: Acid Halophile — toxic-zone extremophile archaeon that feeds on high toxicity
+  {
+    id: 'acid-halophile',
+    name: 'Acid Halophile',
+    race: RACE_ARCHAEA,
+    lineageId: 15,
+    generation: 1,
+    mutationCount: 0,
+    specialization: 'acidophile',
+    nodes: scaleNodes([
+      { dx: 0, dy: 0, dz: 0, role: ROLE_CORE },
+      { dx: 20, dy: 0, dz: 1, role: ROLE_CHEMOSYNTH },
+      { dx: -20, dy: 0, dz: -1, role: ROLE_CHEMOSYNTH },
+      { dx: 0, dy: 20, dz: 2, role: ROLE_ARMOR },
+      { dx: 0, dy: -20, dz: -2, role: ROLE_ARMOR },
+      { dx: 16, dy: 16, dz: -1, role: ROLE_MEMBRANE },
+      { dx: -16, dy: -16, dz: 1, role: ROLE_MEMBRANE },
+      { dx: -22, dy: 16, dz: 0, role: ROLE_MUSCLE },
+    ]),
+    edges: [
+      [0, 1, 1.1], [0, 2, 1.1], [0, 3, 1.05], [0, 4, 1.05],
+      [1, 3, 0.95], [1, 4, 0.95], [2, 3, 0.95], [2, 4, 0.95],
+      [1, 5, 1.0], [3, 5, 1.0], [2, 6, 1.0], [4, 6, 1.0],
+      [2, 7, 1.0], [3, 7, 0.95], [0, 7, 0.9],
+    ],
+    traits: {
+      thrustMul: 0.72,
+      waveFreqMul: 0.9,
+      budThreshold: 1.30,
+      metabolismMul: 0.80,
+      sensorRangeMul: 1.0,
+      stiffnessBase: 510,
+      viralResist: 0.35,
+      optTemp: 34,
+      toxResist: 0.80,
+    },
+    brain: {
+      foodWeight: 0.35,
+      preyWeight: -0.2,
+      threatWeight: -0.2,
+      trailWeight: 0.35,
+      lightWeight: -0.65,
+      wallWeight: 0.45,
+    },
+  },
+  // 14: Abyss Methanogen — dark deep-trench archaeon harvesting abyssal detritus
+  {
+    id: 'abyss-methanogen',
+    name: 'Abyss Methanogen',
+    race: RACE_ARCHAEA,
+    lineageId: 16,
+    generation: 1,
+    mutationCount: 0,
+    specialization: 'methanogen',
+    nodes: scaleNodes([
+      { dx: 0, dy: 0, dz: 0, role: ROLE_CORE },
+      { dx: 24, dy: 0, dz: 0, role: ROLE_SENSOR },
+      { dx: 14, dy: 16, dz: 2, role: ROLE_CHEMOSYNTH },
+      { dx: 14, dy: -16, dz: -2, role: ROLE_CHEMOSYNTH },
+      { dx: -14, dy: 14, dz: -1, role: ROLE_MOUTH },
+      { dx: -14, dy: -14, dz: 1, role: ROLE_MEMBRANE },
+      { dx: -26, dy: 0, dz: 0, role: ROLE_MUSCLE },
+    ]),
+    edges: [
+      [0, 1, 1.05], [0, 2, 1.05], [0, 3, 1.05], [0, 4, 1.05], [0, 5, 1.05], [0, 6, 1.05],
+      [1, 2, 0.95], [1, 3, 0.95], [2, 4, 0.95], [3, 5, 0.95], [4, 6, 0.95], [5, 6, 0.95],
+    ],
+    traits: {
+      thrustMul: 0.85,
+      waveFreqMul: 0.95,
+      budThreshold: 1.28,
+      metabolismMul: 0.82,
+      sensorRangeMul: 1.15,
+      stiffnessBase: 440,
+      optTemp: 12,
+      toxResist: 0.42,
+    },
+    brain: {
+      foodWeight: 0.95,
+      preyWeight: -0.25,
+      threatWeight: -0.5,
+      trailWeight: 0.3,
+      lightWeight: -1.1,
+      wallWeight: 0.35,
+    },
+  },
+  // 15: Cryo Archaea — cold-loving ring-forming extremophile
+  {
+    id: 'cryo-archaea',
+    name: 'Cryo Archaea',
+    race: RACE_ARCHAEA,
+    lineageId: 17,
+    generation: 1,
+    mutationCount: 0,
+    specialization: 'psychrophile',
+    colonyPattern: 'ring',
+    colonyMaxSize: 4,
+    nodes: scaleNodes([
+      { dx: 0, dy: 0, dz: 0, role: ROLE_CORE },
+      { dx: -8, dy: 22, dz: 0, role: ROLE_LINK },      // CCW / Left socket
+      { dx: -8, dy: -22, dz: 0, role: ROLE_LINK },     // CW / Right socket
+      { dx: 18, dy: 14, dz: 1, role: ROLE_CHEMOSYNTH },
+      { dx: 18, dy: -14, dz: -1, role: ROLE_CHEMOSYNTH },
+      { dx: 24, dy: 6, dz: 2, role: ROLE_MUSCLE },
+      { dx: 24, dy: -6, dz: -2, role: ROLE_MUSCLE },
+    ]),
+    edges: [
+      [0, 1, 1.05], [0, 2, 1.05], [0, 3, 1.05], [0, 4, 1.05], [0, 5, 1.05], [0, 6, 1.05],
+      [1, 3, 0.95], [1, 2, 0.85], [2, 4, 0.95], [3, 5, 0.95], [4, 6, 0.95], [5, 6, 0.95],
+    ],
+    traits: {
+      thrustMul: 0.88,
+      waveFreqMul: 1.05,
+      budThreshold: 1.28,
+      metabolismMul: 0.82,
+      sensorRangeMul: 1.05,
+      stiffnessBase: 430,
+      optTemp: 6,
+      toxResist: 0.30,
+    },
+    brain: {
+      foodWeight: 0.55,
+      preyWeight: -0.2,
+      threatWeight: -0.4,
+      trailWeight: 0.5,
+      lightWeight: -0.35,
+      wallWeight: 0.1,
+    },
+  },
+  // 16: Cave Lichen — wall-anchored branching fungal biofilm mat
+  {
+    id: 'cave-lichen',
+    name: 'Cave Lichen',
+    race: RACE_FUNGI,
+    lineageId: 18,
+    generation: 1,
+    mutationCount: 0,
+    colonyPattern: 'branch',
+    colonyMaxSize: 5,
+    nodes: scaleNodes([
+      { dx: 0, dy: 0, dz: 0, role: ROLE_CORE },
+      { dx: -22, dy: 10, dz: -1, role: ROLE_ANCHOR },
+      { dx: -22, dy: -10, dz: 1, role: ROLE_ANCHOR },
+      { dx: 22, dy: 14, dz: 1, role: ROLE_LINK },
+      { dx: 22, dy: -14, dz: -1, role: ROLE_LINK },
+      { dx: 0, dy: 24, dz: 2, role: ROLE_HYPHA },
+      { dx: 0, dy: -24, dz: -2, role: ROLE_HYPHA },
+      { dx: 28, dy: 0, dz: 0, role: ROLE_HYPHA },
+    ]),
+    edges: [
+      [0, 1, 1.1], [0, 2, 1.1], [0, 3, 1.05], [0, 4, 1.05], [0, 5, 1.0], [0, 6, 1.0],
+      [1, 2, 0.95], [1, 5, 0.95], [2, 6, 0.95],
+      [5, 3, 0.95], [6, 4, 0.95], [3, 7, 1.0], [4, 7, 1.0], [0, 7, 0.85],
+    ],
+    traits: {
+      thrustMul: 0.44,
+      waveFreqMul: 0.65,
+      budThreshold: 1.28,
+      metabolismMul: 0.76,
+      sensorRangeMul: 1.1,
+      stiffnessBase: 455,
+      optTemp: 16,
+      toxResist: 0.48,
+    },
+    brain: {
+      foodWeight: 0.85,
+      preyWeight: -0.1,
+      threatWeight: 0.1,
+      trailWeight: 0.4,
+      lightWeight: -0.8,
+      wallWeight: 1.25,
+    },
+  },
+  // 17: Snare Fungus — predatory trapping fungus using hypha reach & mouths
+  {
+    id: 'snare-fungus',
+    name: 'Snare Fungus',
+    race: RACE_FUNGI,
+    lineageId: 19,
+    generation: 1,
+    mutationCount: 0,
+    specialization: 'parasite',
+    nodes: scaleNodes([
+      { dx: 0, dy: 0, dz: 0, role: ROLE_CORE },
+      { dx: 22, dy: 12, dz: 1, role: ROLE_MOUTH },
+      { dx: 22, dy: -12, dz: -1, role: ROLE_MOUTH },
+      { dx: 12, dy: 24, dz: 2, role: ROLE_HYPHA },
+      { dx: 12, dy: -24, dz: -2, role: ROLE_HYPHA },
+      { dx: 26, dy: 0, dz: 0, role: ROLE_SENSOR },
+      { dx: -18, dy: 10, dz: -1, role: ROLE_MEMBRANE },
+      { dx: -22, dy: -8, dz: 1, role: ROLE_MUSCLE },
+    ]),
+    edges: [
+      [0, 1, 1.05], [0, 2, 1.05], [0, 3, 1.0], [0, 4, 1.0], [0, 5, 1.0], [0, 6, 1.0], [0, 7, 1.0],
+      [1, 5, 0.95], [2, 5, 0.95], [1, 3, 0.95], [2, 4, 0.95], [3, 6, 0.9], [4, 7, 0.9], [6, 7, 0.95],
+    ],
+    traits: {
+      thrustMul: 1.02,
+      waveFreqMul: 1.1,
+      budThreshold: 1.28,
+      metabolismMul: 0.90,
+      sensorRangeMul: 1.25,
+      stiffnessBase: 425,
+    },
+    brain: {
+      foodWeight: 0.75,
+      preyWeight: 0.85,
+      threatWeight: 0.35,
+      trailWeight: 0.2,
+      lightWeight: -0.55,
+      wallWeight: 0.45,
+    },
+  },
+  // 18: Spore Yeast — compact fast-budding single-cell decomposer
+  {
+    id: 'spore-yeast',
+    name: 'Spore Yeast',
+    race: RACE_FUNGI,
+    lineageId: 20,
+    generation: 1,
+    mutationCount: 0,
+    nodes: scaleNodes([
+      { dx: 0, dy: 0, dz: 0, role: ROLE_CORE },
+      { dx: 18, dy: 0, dz: 2, role: ROLE_HYPHA },
+      { dx: -18, dy: 0, dz: -2, role: ROLE_HYPHA },
+      { dx: 0, dy: 18, dz: -1, role: ROLE_MEMBRANE },
+      { dx: 0, dy: -18, dz: 1, role: ROLE_MEMBRANE },
+    ]),
+    edges: [
+      [0, 1, 1.1], [0, 2, 1.1], [0, 3, 1.1], [0, 4, 1.1],
+      [1, 3, 0.95], [3, 2, 0.95], [2, 4, 0.95], [4, 1, 0.95],
+    ],
+    traits: {
+      thrustMul: 0.62,
+      waveFreqMul: 0.85,
+      budThreshold: 1.16,
+      metabolismMul: 0.74,
+      sensorRangeMul: 1.0,
+      stiffnessBase: 400,
+    },
+    brain: {
+      foodWeight: 1.1,
+      preyWeight: -0.25,
+      threatWeight: -0.45,
+      trailWeight: 0.35,
+      lightWeight: -0.4,
+      wallWeight: 0.35,
+    },
+  },
+  // 19: Biofilm Bacillus — rod-chain colonial bacterium
+  {
+    id: 'biofilm-bacillus',
+    name: 'Biofilm Bacillus',
+    race: RACE_BACTERIA,
+    lineageId: 21,
+    generation: 1,
+    mutationCount: 0,
+    colonyPattern: 'chain',
+    colonyMaxSize: 4,
+    nodes: scaleNodes([
+      { dx: 0, dy: 0, dz: 0, role: ROLE_CORE },
+      { dx: -30, dy: 0, dz: 0, role: ROLE_LINK },
+      { dx: 30, dy: 0, dz: 0, role: ROLE_LINK },
+      { dx: 12, dy: 12, dz: 2, role: ROLE_TOXIN },
+      { dx: 12, dy: -12, dz: -2, role: ROLE_MOUTH },
+      { dx: -12, dy: 12, dz: -1, role: ROLE_MEMBRANE },
+      { dx: -12, dy: -12, dz: 1, role: ROLE_MUSCLE },
+    ]),
+    edges: [
+      [0, 3, 1.05], [0, 4, 1.05], [0, 5, 1.05], [0, 6, 1.05],
+      [2, 3, 1.0], [2, 4, 1.0], [1, 5, 1.0], [1, 6, 1.0],
+      [3, 5, 0.95], [4, 6, 0.95], [3, 4, 0.85], [5, 6, 0.85],
+    ],
+    traits: {
+      thrustMul: 0.95,
+      waveFreqMul: 1.1,
+      budThreshold: 1.24,
+      metabolismMul: 0.86,
+      sensorRangeMul: 1.05,
+      stiffnessBase: 430,
+    },
+    brain: {
+      foodWeight: 1.05,
+      preyWeight: 0.35,
+      threatWeight: -0.65,
+      trailWeight: 0.65,
+      lightWeight: 0.1,
+      wallWeight: 0.15,
+    },
+  },
+  // 20: Volvox Colony — hollow ring-forming photosynthetic protist
+  {
+    id: 'volvox-colony',
+    name: 'Volvox Colony',
+    race: RACE_PROTIST,
+    lineageId: 22,
+    generation: 1,
+    mutationCount: 0,
+    symbiontMask: 1, // assimilated Chloroplast
+    colonyPattern: 'ring',
+    colonyMaxSize: 6,
+    nodes: scaleNodes([
+      { dx: 0, dy: 0, dz: 0, role: ROLE_CORE },
+      { dx: -6, dy: 24, dz: 0, role: ROLE_LINK },      // CCW / Left socket
+      { dx: -6, dy: -24, dz: 0, role: ROLE_LINK },     // CW / Right socket
+      { dx: 20, dy: 14, dz: 2, role: ROLE_CHLOROPLAST },
+      { dx: 20, dy: -14, dz: -2, role: ROLE_CHLOROPLAST },
+      { dx: -20, dy: 0, dz: 0, role: ROLE_VACUOLE },
+      { dx: 24, dy: 0, dz: 0, role: ROLE_MUSCLE },
+    ]),
+    edges: [
+      [0, 1, 1.05], [0, 2, 1.05], [0, 3, 1.05], [0, 4, 1.05], [0, 5, 1.05], [0, 6, 1.05],
+      [1, 3, 0.95], [1, 5, 0.95], [2, 4, 0.95], [2, 5, 0.95], [3, 6, 0.95], [4, 6, 0.95],
+    ],
+    traits: {
+      thrustMul: 0.78,
+      waveFreqMul: 0.95,
+      budThreshold: 1.30,
+      metabolismMul: 0.82,
+      sensorRangeMul: 1.05,
+      stiffnessBase: 415,
+    },
+    brain: {
+      foodWeight: 0.65,
+      preyWeight: -0.25,
+      threatWeight: -0.65,
+      trailWeight: 0.7,
+      lightWeight: 1.15,
+      wallWeight: -0.2,
+    },
+  },
+  // 21: Hydra Polyp — rock-anchored branching ambush micro-fauna
+  {
+    id: 'hydra-polyp',
+    name: 'Hydra Polyp',
+    race: RACE_ANIMAL,
+    lineageId: 23,
+    generation: 1,
+    mutationCount: 0,
+    colonyPattern: 'branch',
+    colonyMaxSize: 4,
+    nodes: scaleNodes([
+      { dx: 0, dy: 0, dz: 0, role: ROLE_CORE },
+      { dx: -24, dy: 0, dz: 0, role: ROLE_ANCHOR },
+      { dx: 8, dy: 18, dz: 2, role: ROLE_LINK },
+      { dx: 8, dy: -18, dz: -2, role: ROLE_LINK },
+      { dx: 26, dy: 10, dz: 1, role: ROLE_MOUTH },
+      { dx: 26, dy: -10, dz: -1, role: ROLE_MOUTH },
+      { dx: 14, dy: 0, dz: 8, role: ROLE_SYNAPSE },
+      { dx: -8, dy: 16, dz: -1, role: ROLE_SENSOR },
+    ]),
+    edges: [
+      [0, 1, 1.1], [0, 2, 1.05], [0, 3, 1.05], [0, 6, 1.05], [0, 7, 1.0],
+      [1, 7, 0.95], [2, 7, 0.9], [2, 4, 1.0], [3, 5, 1.0], [4, 5, 0.85],
+      [4, 6, 0.95], [5, 6, 0.95], [2, 6, 0.8], [3, 6, 0.8],
+    ],
+    traits: {
+      thrustMul: 0.65,
+      waveFreqMul: 0.95,
+      budThreshold: 1.32,
+      metabolismMul: 0.86,
+      sensorRangeMul: 1.3,
+      stiffnessBase: 470,
+    },
+    brain: {
+      foodWeight: 0.45,
+      preyWeight: 1.3,
+      threatWeight: 0.2,
+      trailWeight: 0.35,
+      lightWeight: 0.1,
+      wallWeight: 0.95,
+    },
+  },
+  // 22: Rock Moss — creeping low-light plant with dual roots & lateral chain links
+  {
+    id: 'rock-moss',
+    name: 'Rock Moss',
+    race: RACE_PLANT,
+    lineageId: 24,
+    generation: 1,
+    mutationCount: 0,
+    specialization: 'moss',
+    colonyPattern: 'chain',
+    colonyMaxSize: 6,
+    nodes: scaleNodes([
+      { dx: 0, dy: 0, dz: 0, role: ROLE_CORE },
+      { dx: -20, dy: 12, dz: 0, role: ROLE_ANCHOR },
+      { dx: -20, dy: -12, dz: 0, role: ROLE_ANCHOR },
+      { dx: 0, dy: 24, dz: 0, role: ROLE_LINK },
+      { dx: 0, dy: -24, dz: 0, role: ROLE_LINK },
+      { dx: 18, dy: 12, dz: 2, role: ROLE_CHLOROPLAST },
+      { dx: 18, dy: -12, dz: -2, role: ROLE_CHLOROPLAST },
+      { dx: 16, dy: 0, dz: 0, role: ROLE_MEMBRANE },
+    ]),
+    edges: [
+      [0, 1, 1.1], [0, 2, 1.1], [0, 3, 1.05], [0, 4, 1.05],
+      [0, 5, 1.0], [0, 6, 1.0], [0, 7, 1.0],
+      [1, 2, 0.95], [1, 3, 1.0], [2, 4, 1.0],
+      [3, 5, 0.95], [4, 6, 0.95], [5, 7, 0.95], [6, 7, 0.95], [5, 6, 0.85],
+    ],
+    traits: {
+      thrustMul: 0.42,
+      waveFreqMul: 0.65,
+      budThreshold: 1.18,
+      metabolismMul: 0.68,
+      sensorRangeMul: 0.9,
+      stiffnessBase: 460,
+      viralResist: 0.24,
+      optTemp: 18,
+      toxResist: 0.24,
+    },
+    brain: {
+      foodWeight: 0.55,
+      preyWeight: -0.4,
+      threatWeight: -0.4,
+      trailWeight: 0.85,
+      lightWeight: 0.55,
+      wallWeight: 1.45,
+    },
+  },
 ];
 
 export const REEF_GENOME: OrganismGenome = {
@@ -431,6 +1083,8 @@ export const REEF_GENOME: OrganismGenome = {
   lineageId: 7,
   generation: 1,
   mutationCount: 0,
+  colonyPattern: 'branch',
+  colonyMaxSize: 4,
   nodes: scaleNodes([
     { dx: 0, dy: 0, dz: 0, role: ROLE_CORE },
     { dx: 20, dy: 0, dz: 2, role: ROLE_CHLOROPLAST },
@@ -536,6 +1190,39 @@ export function classifyGenomePhenotype(
   return 'producer';
 }
 
+export function resolveGenomeOptTemp(
+  g: Pick<OrganismGenome, 'race' | 'specialization' | 'traits'>
+): number {
+  if (g.traits.optTemp !== undefined) {
+    return clamp(g.traits.optTemp, 0, 75);
+  }
+  switch (g.specialization) {
+    case 'psychrophile':
+      return 6;
+    case 'methanogen':
+      return 12;
+    case 'acidophile':
+      return 34;
+    case 'moss':
+      return 18;
+  }
+  if (g.race === RACE_ARCHAEA) return 45;
+  if (g.race === RACE_FUNGI) return 20;
+  return 25;
+}
+
+export function resolveGenomeToxResist(
+  g: Pick<OrganismGenome, 'race' | 'specialization' | 'traits'>
+): number {
+  if (g.traits.toxResist !== undefined) {
+    return clamp(g.traits.toxResist, 0.0, 0.90);
+  }
+  if (g.specialization === 'acidophile') return 0.80;
+  if (g.specialization === 'moss') return 0.20;
+  if (g.race === RACE_ARCHAEA || g.race === RACE_FUNGI) return 0.40;
+  return 0.08;
+}
+
 export function makeSpeciatedName(g: OrganismGenome): string {
   const raceWord =
     g.race === RACE_PLANT
@@ -544,7 +1231,11 @@ export function makeSpeciatedName(g: OrganismGenome): string {
         ? 'Archaea'
         : g.race === RACE_FUNGI
           ? 'Fungi'
-          : 'Bacteria';
+          : g.race === RACE_BACTERIA
+            ? 'Bacteria'
+            : g.race === RACE_PROTIST
+              ? 'Protist'
+              : 'Fauna';
   let hasLink = false;
   let hasToxin = false;
   let hasArmor = false;
@@ -559,32 +1250,44 @@ export function makeSpeciatedName(g: OrganismGenome): string {
   const brain = resolveGenomeBrain(g);
   const pheno = classifyGenomePhenotype(g);
 
+  const optT = resolveGenomeOptTemp(g);
+  const toxR = resolveGenomeToxResist(g);
+  const symPrefix =
+    (g.symbiontMask ?? 0) !== 0
+      ? 'Symbio-'
+      : optT <= 10
+        ? 'Frost '
+        : optT >= 46
+          ? 'Thermo-'
+          : toxR >= 0.55
+            ? 'Acid-'
+            : '';
   if (pheno === 'predator') {
-    if (hasToxin) return `Venom Hunter`;
-    if (brain.lightWeight < -0.4) return `Trench Hunter`;
-    if (hasArmor) return `Armored Stalker`;
-    return `Stalker ${raceWord}`;
+    if (hasToxin) return `${symPrefix}Venom Hunter`;
+    if (brain.lightWeight < -0.4) return `${symPrefix}Trench Hunter`;
+    if (hasArmor) return `${symPrefix}Armored Stalker`;
+    return `${symPrefix}Stalker ${raceWord}`;
   }
   if (pheno === 'reef') {
-    if (hasAnchor && hasLink) return `Coral ${raceWord}`;
-    if (hasArmor) return `Shell Reef`;
-    return `Colony ${raceWord}`;
+    if (hasAnchor && hasLink) return `${symPrefix}Coral ${raceWord}`;
+    if (hasArmor) return `${symPrefix}Shell Reef`;
+    return `${symPrefix}Colony ${raceWord}`;
   }
   if (pheno === 'worm') {
-    if (hasToxin) return `Venom Crawler`;
-    if (brain.wallWeight > 0.5) return `Cave Crawler`;
-    return `Serpent ${raceWord}`;
+    if (hasToxin) return `${symPrefix}Venom Crawler`;
+    if (brain.wallWeight > 0.5) return `${symPrefix}Cave Crawler`;
+    return `${symPrefix}Serpent ${raceWord}`;
   }
   if (pheno === 'swimmer') {
-    if (hasArmor) return `Armored Swimmer`;
-    if (brain.trailWeight > 0.55) return `Pack Swimmer`;
-    if (hasLink) return `Raft Swimmer`;
-    return `Drifter ${raceWord}`;
+    if (hasArmor) return `${symPrefix}Armored Swimmer`;
+    if (brain.trailWeight > 0.55) return `${symPrefix}Pack Swimmer`;
+    if (hasLink) return `${symPrefix}Raft Swimmer`;
+    return `${symPrefix}Drifter ${raceWord}`;
   }
-  if (hasLink) return `Cluster ${raceWord}`;
-  if (hasAnchor) return `Anchored ${raceWord}`;
-  if (brain.lightWeight < -0.45) return `Abyss ${raceWord}`;
-  return `Evolved ${raceWord}`;
+  if (hasLink) return `${symPrefix}Cluster ${raceWord}`;
+  if (hasAnchor) return `${symPrefix}Anchored ${raceWord}`;
+  if (brain.lightWeight < -0.45) return `${symPrefix}Abyss ${raceWord}`;
+  return `${symPrefix}Evolved ${raceWord}`;
 }
 
 export function cloneGenome(g: OrganismGenome): OrganismGenome {
@@ -596,6 +1299,10 @@ export function cloneGenome(g: OrganismGenome): OrganismGenome {
     generation: g.generation,
     mutationCount: g.mutationCount,
     isCustom: g.isCustom,
+    specialization: g.specialization ?? 'standard',
+    colonyPattern: g.colonyPattern ?? inferColonyPattern(g.nodes),
+    colonyMaxSize: g.colonyMaxSize ?? (g.nodes.some((n) => n.role === ROLE_LINK) ? 5 : 1),
+    symbiontMask: g.symbiontMask ?? 0,
     nodes: g.nodes.map((n) => ({ dx: n.dx, dy: n.dy, dz: n.dz, role: n.role })),
     edges: g.edges.map((e) => [e[0], e[1], e[2]] as GenomeEdge),
     traits: { ...g.traits },
@@ -603,8 +1310,12 @@ export function cloneGenome(g: OrganismGenome): OrganismGenome {
   };
 }
 
-export function computeGenomeMetabolism(nodes: readonly GenomeNode[], traits: GenomeTraits): number {
-  let cost = 0.65 + traits.thrustMul * 0.30;
+export function computeGenomeMetabolism(
+  nodes: readonly GenomeNode[],
+  traits: GenomeTraits,
+  symbiontMask = 0
+): number {
+  let cost = 0.65 + traits.thrustMul * 0.30 + 0.06 * countSymbiontBits(symbiontMask);
   let mouthCount = 0;
   for (let i = 0; i < nodes.length; i++) {
     const r = nodes[i].role;
@@ -612,12 +1323,16 @@ export function computeGenomeMetabolism(nodes: readonly GenomeNode[], traits: Ge
     else if (r === ROLE_ARMOR) cost += 0.025;
     else if (r === ROLE_MOUTH) {
       mouthCount++;
-      cost += 0.035;
+      cost += 0.026;
     }
   }
   if (mouthCount > 3) {
-    cost += (mouthCount - 3) * 0.025;
+    cost += (mouthCount - 3) * 0.028;
   }
+  const tr = clamp(traits.toxResist ?? 0.08, 0, 0.9);
+  cost += Math.max(0, tr - 0.10) * 0.16;
+  const ot = clamp(traits.optTemp ?? 25, 0, 75);
+  cost += Math.abs(ot - 25) * 0.0018;
   return clamp(cost, 0.5, 2.2);
 }
 
@@ -691,6 +1406,15 @@ export function mutateGenome(
   g.traits.budThreshold = clamp(g.traits.budThreshold + drift(0.08), 1.05, 1.85);
   g.traits.sensorRangeMul = clamp(g.traits.sensorRangeMul + drift(0.12), 0.6, 1.8);
   g.traits.stiffnessBase = clamp(g.traits.stiffnessBase + drift(32), 280, 620);
+  g.traits.viralResist = clamp((g.traits.viralResist ?? 0.15) + (rng() - 0.5) * 0.14 * rate, 0.02, 0.85);
+  const curOpt = resolveGenomeOptTemp(g);
+  const dTemp = drift(6.5);
+  g.traits.optTemp = clamp(curOpt + dTemp, 0, 75);
+  if (Math.abs(dTemp) > 2.2) mutations++;
+  const curTox = resolveGenomeToxResist(g);
+  const dTox = drift(0.14);
+  g.traits.toxResist = clamp(curTox + dTox, 0.0, 0.90);
+  if (Math.abs(dTox) > 0.04) mutations++;
 
   // 1b. Continuous neural weight drift (evolvable sensor-to-muscle instincts)
   const brain = resolveGenomeBrain(g);
@@ -718,12 +1442,17 @@ export function mutateGenome(
   }
   g.brain = brain;
 
-  // 2. Geometry nudge on 1-2 non-core nodes
+  // 2. Geometry nudge on 1-2 non-core nodes (capped within circular body radius 64)
   if (rng() < rate * 0.75 && g.nodes.length > 0) {
     const idx = Math.floor(rng() * g.nodes.length);
     if (g.nodes[idx].role !== ROLE_CORE) {
-      const nx = g.nodes[idx].dx + (rng() * 2 - 1) * 7;
-      const ny = g.nodes[idx].dy + (rng() * 2 - 1) * 7;
+      let nx = g.nodes[idx].dx + (rng() * 2 - 1) * 7;
+      let ny = g.nodes[idx].dy + (rng() * 2 - 1) * 7;
+      const rad = Math.hypot(nx, ny);
+      if (rad > 64) {
+        nx = (nx / rad) * 64;
+        ny = (ny / rad) * 64;
+      }
       const nz = clamp(g.nodes[idx].dz + (rng() * 2 - 1) * 3, -18, 18);
       let tooClose = false;
       for (let j = 0; j < g.nodes.length; j++) {
@@ -748,11 +1477,31 @@ export function mutateGenome(
   const parentHasLink = parent.nodes.some((nd) => nd.role === ROLE_LINK);
   const canGainLink =
     parentHasLink ||
-    ((g.race === RACE_PLANT || g.race === RACE_FUNGI || g.race === RACE_ARCHAEA) && rng() < 0.12);
+    ((g.race === RACE_PLANT ||
+      g.race === RACE_FUNGI ||
+      g.race === RACE_ARCHAEA ||
+      g.race === RACE_PROTIST ||
+      g.race === RACE_ANIMAL) &&
+      rng() < 0.08);
+  const symMask = g.symbiontMask ?? 0;
+  const getAllowedForGenome = (): number[] => {
+    const base = getRaceAllowedRoles(g.race);
+    if (symMask !== 0) {
+      if ((symMask & 1) !== 0 && !base.includes(ROLE_CHLOROPLAST)) base.push(ROLE_CHLOROPLAST);
+      if ((symMask & 2) !== 0 && !base.includes(ROLE_CHEMOSYNTH)) base.push(ROLE_CHEMOSYNTH);
+      if ((symMask & 4) !== 0 && !base.includes(ROLE_HYPHA)) base.push(ROLE_HYPHA);
+      if ((symMask & 8) !== 0 && !base.includes(ROLE_TOXIN)) base.push(ROLE_TOXIN);
+      if ((symMask & 16) !== 0 && !base.includes(ROLE_VACUOLE)) base.push(ROLE_VACUOLE);
+      if ((symMask & 32) !== 0 && !base.includes(ROLE_SYNAPSE)) base.push(ROLE_SYNAPSE);
+    }
+    return base.filter((r) => r !== ROLE_CORE && (canGainLink || r !== ROLE_LINK));
+  };
+  if (parentHasLink && rng() < rate * 0.14) {
+    const curMax = g.colonyMaxSize ?? 5;
+    g.colonyMaxSize = clamp(curMax + (rng() < 0.5 ? -1 : 1), 2, 6);
+  }
   if (rng() < rate * 0.22 && g.nodes.length > 1) {
-    const allowed = getRaceAllowedRoles(g.race).filter(
-      (r) => r !== ROLE_CORE && (canGainLink || r !== ROLE_LINK)
-    );
+    const allowed = getAllowedForGenome();
     const candidates: number[] = [];
     for (let i = 0; i < g.nodes.length; i++) {
       if (g.nodes[i].role !== ROLE_CORE) candidates.push(i);
@@ -784,9 +1533,14 @@ export function mutateGenome(
     }
     if (anchorB >= 0) {
       const ang = rng() * Math.PI * 2;
-      const dist = 26 + rng() * 14;
-      const nx = g.nodes[anchorA].dx + Math.cos(ang) * dist;
-      const ny = g.nodes[anchorA].dy + Math.sin(ang) * dist;
+      const dist = 22 + rng() * 12;
+      let nx = g.nodes[anchorA].dx + Math.cos(ang) * dist;
+      let ny = g.nodes[anchorA].dy + Math.sin(ang) * dist;
+      const rad = Math.hypot(nx, ny);
+      if (rad > 64) {
+        nx = (nx / rad) * 64;
+        ny = (ny / rad) * 64;
+      }
       const nz = clamp(g.nodes[anchorA].dz + (rng() * 2 - 1) * 6, -18, 18);
       let tooClose = false;
       for (let j = 0; j < g.nodes.length; j++) {
@@ -796,9 +1550,7 @@ export function mutateGenome(
         }
       }
       if (!tooClose) {
-        const allowed = getRaceAllowedRoles(g.race).filter(
-          (r) => r !== ROLE_CORE && (canGainLink || r !== ROLE_LINK)
-        );
+        const allowed = getAllowedForGenome();
         const newIdx = g.nodes.length;
         g.nodes.push({
           dx: nx,
@@ -827,22 +1579,38 @@ export function mutateGenome(
     }
     if (leaves.length > 0) {
       const rem = leaves[Math.floor(rng() * leaves.length)];
-      g.nodes.splice(rem, 1);
-      const nextEdges: GenomeEdge[] = [];
-      for (const [a, b, s] of g.edges) {
-        if (a === rem || b === rem) continue;
-        nextEdges.push([a > rem ? a - 1 : a, b > rem ? b - 1 : b, s]);
+      // Guard against pruning down to a flat 1D needle
+      let minX = Infinity;
+      let maxX = -Infinity;
+      let minY = Infinity;
+      let maxY = -Infinity;
+      for (let i = 0; i < g.nodes.length; i++) {
+        if (i === rem) continue;
+        const nd = g.nodes[i];
+        if (nd.dx < minX) minX = nd.dx;
+        if (nd.dx > maxX) maxX = nd.dx;
+        if (nd.dy < minY) minY = nd.dy;
+        if (nd.dy > maxY) maxY = nd.dy;
       }
-      if (nextEdges.length >= 4) {
-        g.edges = nextEdges;
-        mutations++;
-      } else {
-        return cloneGenome(parent);
+      const minSpread = Math.min(maxX - minX, maxY - minY);
+      if (minSpread >= 10) {
+        g.nodes.splice(rem, 1);
+        const nextEdges: GenomeEdge[] = [];
+        for (const [a, b, s] of g.edges) {
+          if (a === rem || b === rem) continue;
+          nextEdges.push([a > rem ? a - 1 : a, b > rem ? b - 1 : b, s]);
+        }
+        if (nextEdges.length >= 4) {
+          g.edges = nextEdges;
+          mutations++;
+        } else {
+          return cloneGenome(parent);
+        }
       }
     }
   }
 
-  g.traits.metabolismMul = computeGenomeMetabolism(g.nodes, g.traits);
+  g.traits.metabolismMul = computeGenomeMetabolism(g.nodes, g.traits, g.symbiontMask ?? 0);
   g.mutationCount = parent.mutationCount + mutations;
   return g;
 }
@@ -865,6 +1633,49 @@ export function crossoverGenomes(
   child.traits.budThreshold = pick(parentA.traits.budThreshold, parentB.traits.budThreshold, 1.05, 1.85);
   child.traits.sensorRangeMul = pick(parentA.traits.sensorRangeMul, parentB.traits.sensorRangeMul, 0.6, 1.8);
   child.traits.stiffnessBase = pick(parentA.traits.stiffnessBase, parentB.traits.stiffnessBase, 280, 620);
+  child.traits.viralResist = pick(
+    parentA.traits.viralResist ?? 0.15,
+    parentB.traits.viralResist ?? 0.15,
+    0.02,
+    0.85
+  );
+  child.traits.optTemp = pick(
+    resolveGenomeOptTemp(parentA),
+    resolveGenomeOptTemp(parentB),
+    0,
+    75
+  );
+  child.traits.toxResist = pick(
+    resolveGenomeToxResist(parentA),
+    resolveGenomeToxResist(parentB),
+    0.0,
+    0.90
+  );
+
+  // Combine endosymbiont masks (union capped at 2 assimilated organelles)
+  let combinedMask = (parentA.symbiontMask ?? 0) | (parentB.symbiontMask ?? 0);
+  if (countSymbiontBits(combinedMask) > 2) {
+    let trimmed = 0;
+    let kept = 0;
+    for (let b = 0; b < 6 && kept < 2; b++) {
+      const bit = 1 << b;
+      if ((combinedMask & bit) !== 0) {
+        trimmed |= bit;
+        kept++;
+      }
+    }
+    combinedMask = trimmed;
+  }
+  child.symbiontMask = combinedMask;
+  if (parentA.colonyPattern && parentA.colonyPattern !== 'none') {
+    child.colonyPattern = parentA.colonyPattern;
+    child.colonyMaxSize = Math.round(
+      pick(parentA.colonyMaxSize ?? 5, parentB.colonyMaxSize ?? 5, 2, 6)
+    );
+  } else if (parentB.colonyPattern && parentB.colonyPattern !== 'none') {
+    child.colonyPattern = parentB.colonyPattern;
+    child.colonyMaxSize = parentB.colonyMaxSize ?? 5;
+  }
 
   // Blend neural brain instinct weights
   const brainA = resolveGenomeBrain(parentA);
@@ -879,7 +1690,15 @@ export function crossoverGenomes(
   };
 
   // Recombine anatomy: inherit non-Core roles from spatially nearest dots in parentB
-  const allowed = getRaceAllowedRoles(child.race).filter((r) => r !== ROLE_CORE);
+  const allowedBase = getRaceAllowedRoles(child.race);
+  if (combinedMask !== 0) {
+    for (const r of [ROLE_CHLOROPLAST, ROLE_CHEMOSYNTH, ROLE_HYPHA, ROLE_TOXIN, ROLE_VACUOLE, ROLE_SYNAPSE]) {
+      if ((getExclusiveRoleBit(r) & combinedMask) !== 0 && !allowedBase.includes(r)) {
+        allowedBase.push(r);
+      }
+    }
+  }
+  const allowed = allowedBase.filter((r) => r !== ROLE_CORE);
   const bNonCore = parentB.nodes.filter((n) => n.role !== ROLE_CORE && allowed.includes(n.role));
   if (bNonCore.length > 0) {
     const maxSwaps = Math.max(1, Math.floor(child.nodes.length * 0.4));
@@ -907,18 +1726,18 @@ export function crossoverGenomes(
 
     // Occasional organ grafting from parentB if child has fewer of that role
     if (rng() < 0.35 && child.nodes.length < 22) {
-      const countA = new Int32Array(13);
-      const countB = new Int32Array(13);
+      const countA = new Int32Array(ROLE_COUNT);
+      const countB = new Int32Array(ROLE_COUNT);
       for (let i = 0; i < child.nodes.length; i++) {
-        if (child.nodes[i].role < 13) countA[child.nodes[i].role]++;
+        if (child.nodes[i].role < ROLE_COUNT) countA[child.nodes[i].role]++;
       }
       for (let i = 0; i < bNonCore.length; i++) {
-        if (bNonCore[i].role < 13) countB[bNonCore[i].role]++;
+        if (bNonCore[i].role < ROLE_COUNT) countB[bNonCore[i].role]++;
       }
       const candidates: number[] = [];
       for (let r = 0; r < allowed.length; r++) {
         const roleId = allowed[r];
-        if (roleId < 13 && countB[roleId] > countA[roleId]) candidates.push(roleId);
+        if (roleId < ROLE_COUNT && countB[roleId] > countA[roleId]) candidates.push(roleId);
       }
       if (candidates.length > 0) {
         const graftRole = candidates[Math.floor(rng() * candidates.length)];
@@ -961,7 +1780,7 @@ export function crossoverGenomes(
 
   child.generation = Math.max(parentA.generation, parentB.generation) + 1;
   child.mutationCount = Math.max(parentA.mutationCount, parentB.mutationCount) + 1;
-  child.traits.metabolismMul = computeGenomeMetabolism(child.nodes, child.traits);
+  child.traits.metabolismMul = computeGenomeMetabolism(child.nodes, child.traits, child.symbiontMask ?? 0);
 
   if (validateGenome(child).valid) {
     return child;
@@ -969,9 +1788,10 @@ export function crossoverGenomes(
   const safe = cloneGenome(parentA);
   safe.generation = child.generation;
   safe.mutationCount = child.mutationCount;
+  safe.symbiontMask = child.symbiontMask;
   safe.traits = {
     ...child.traits,
-    metabolismMul: computeGenomeMetabolism(safe.nodes, child.traits),
+    metabolismMul: computeGenomeMetabolism(safe.nodes, child.traits, safe.symbiontMask ?? 0),
   };
   safe.brain = child.brain;
   return safe;
@@ -991,5 +1811,133 @@ export function getStarterGenomeByArchetype(
       return STARTER_GENOMES[5];
     case 'reef':
       return REEF_GENOME;
+  }
+}
+
+export const ALL_CATALOG_GENOMES: readonly OrganismGenome[] = [
+  ...STARTER_GENOMES,
+  REEF_GENOME,
+];
+
+export const GENOME_SUMMARIES: Readonly<Record<string, string>> = {
+  'sun-rosette': 'Soaks up sunlight in shallow, calm ponds.',
+  'vent-archon': 'Lives around hot vents and shrugs off extreme heat.',
+  'mycelium-drifter': 'Feeds on dead matter and links into chains.',
+  'grazer-swimmer': 'Fast single-celled bacterium that chases food.',
+  'apex-hunter': 'Pack-hunting predator with sharp senses and jaws.',
+  'crawler-worm': 'Segmented animal that links into crawling chains.',
+  'rooted-kelp': 'Clings to sunlit rock walls and drinks minerals.',
+  'coral-polyp': 'Anchors on rock and branches into connected colonies.',
+  'armored-reef': 'Heavily plated colony that repels attacking mouths.',
+  'ciliate-feeder': 'Creates a tiny vortex that sweeps nearby food inward.',
+  'cyano-filament': 'Floats near the bright surface in linked chains.',
+  'slime-mold': 'Lives alone when fed, teams up into chains when hungry.',
+  'bdellovibrio-parasite': 'Tiny parasite that latches onto bigger cells.',
+  'silica-diatom': 'Armored plankton with high virus resistance.',
+  'acid-halophile': 'Thrives in toxic water instead of taking damage.',
+  'abyss-methanogen': 'Lives in the dark deep ocean and feeds without vents.',
+  'cryo-archaea': 'Loves cold water and forms small ring colonies.',
+  'cave-lichen': 'Grows anchored on dark cave walls in branching mats.',
+  'snare-fungus': 'Predatory fungus that traps and eats passing cells.',
+  'spore-yeast': 'Small, fast-reproducing decomposer cell.',
+  'biofilm-bacillus': 'Forms short rod-shaped bacterial chains.',
+  'volvox-colony': 'Photosynthetic protist that grows into hollow rings.',
+  'hydra-polyp': 'Anchors on rocks and ambushes passing prey.',
+  'rock-moss': 'Creeping rock-carpeting moss with dual roots and lateral links that harvests rock minerals & dim light.',
+};
+
+export function inferColonyPattern(nodes: readonly GenomeNode[]): ColonyPattern {
+  const links: GenomeNode[] = [];
+  for (let i = 0; i < nodes.length; i++) {
+    if (nodes[i].role === ROLE_LINK) links.push(nodes[i]);
+  }
+  if (links.length === 0) return 'none';
+  if (links.length >= 3) return 'branch';
+  if (links.length === 1) return 'chain';
+  // 2 links: lateral/symmetric sockets infer 'ring', collinear opposite infer 'chain'
+  const a = links[0];
+  const b = links[1];
+  const la = Math.hypot(a.dx, a.dy);
+  const lb = Math.hypot(b.dx, b.dy);
+  if (la < 1 || lb < 1) return 'chain';
+  if (Math.abs(a.dy - b.dy) < 12 && a.dx * b.dx < 0) return 'chain';
+  const cos = (a.dx * b.dx + a.dy * b.dy) / (la * lb);
+  if (cos < 0.2 && Math.abs(a.dx + b.dx) > 2) return 'ring';
+  return cos < -0.35 ? 'chain' : 'ring';
+}
+
+export function colonyPatternCode(p?: ColonyPattern): number {
+  switch (p) {
+    case 'chain':
+      return 1;
+    case 'branch':
+      return 2;
+    case 'ring':
+      return 3;
+    default:
+      return 0;
+  }
+}
+
+export function colonyPatternFromCode(code: number): ColonyPattern {
+  switch (code) {
+    case 1:
+      return 'chain';
+    case 2:
+      return 'branch';
+    case 3:
+      return 'ring';
+    default:
+      return 'none';
+  }
+}
+
+export function specCodeFromGenome(spec?: CellSpecialization): number {
+  switch (spec) {
+    case 'ciliate':
+      return 1;
+    case 'filament':
+      return 2;
+    case 'slime':
+      return 3;
+    case 'parasite':
+      return 4;
+    case 'diatom':
+      return 5;
+    case 'acidophile':
+      return 6;
+    case 'methanogen':
+      return 7;
+    case 'psychrophile':
+      return 8;
+    case 'moss':
+      return 9;
+    default:
+      return 0;
+  }
+}
+
+export function specNameFromCode(code: number): CellSpecialization {
+  switch (code) {
+    case 1:
+      return 'ciliate';
+    case 2:
+      return 'filament';
+    case 3:
+      return 'slime';
+    case 4:
+      return 'parasite';
+    case 5:
+      return 'diatom';
+    case 6:
+      return 'acidophile';
+    case 7:
+      return 'methanogen';
+    case 8:
+      return 'psychrophile';
+    case 9:
+      return 'moss';
+    default:
+      return 'standard';
   }
 }

@@ -26,12 +26,14 @@ function buildPath(values: readonly number[], maxVal: number): string {
 }
 
 export const PopulationChart: React.FC<PopulationChartProps> = ({ history }) => {
-  const { plants, archaea, fungi, bacteria, lineages, crossovers } = history;
+  const { plants, archaea, fungi, bacteria, protists, animals, lineages, crossovers } = history;
   const series = [
     { key: 'plants', data: plants, color: RACES[0].accentHex },
     { key: 'archaea', data: archaea, color: RACES[1].accentHex },
     { key: 'fungi', data: fungi, color: RACES[2].accentHex },
     { key: 'bacteria', data: bacteria, color: RACES[3].accentHex },
+    { key: 'protists', data: protists, color: RACES[4].accentHex },
+    { key: 'animals', data: animals, color: RACES[5].accentHex },
   ] as const;
 
   let maxPop = 20;

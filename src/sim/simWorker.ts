@@ -2,20 +2,27 @@ import { ParticleEngine } from './engine';
 import {
   BITE_BURST_FLOATS,
   type BoundaryMode,
+  type MapId,
   MAX_BITE_BURSTS,
   MAX_BONDS,
   MAX_PARTICLES,
+  MAX_VIRIONS,
   type OpticsParams,
   type OrganismArchetypeId,
   type OrganismGenome,
+  type RaceId,
   type SimMode,
   type SimParams,
+  VIRION_FLOATS,
+  type VirusKind,
+  type WorldSetupConfig,
 } from './types';
 
 export const PACKET_BYTES =
   MAX_PARTICLES * (4 + 4 + 4 + 4 + 1 + 1 + 1 + 4 + 1) +
   MAX_BONDS * (4 + 4) +
-  MAX_BITE_BURSTS * BITE_BURST_FLOATS * 4;
+  MAX_BITE_BURSTS * BITE_BURST_FLOATS * 4 +
+  MAX_VIRIONS * VIRION_FLOATS * 4;
 
 export interface PacketViews {
   buffer: ArrayBuffer;
@@ -31,6 +38,7 @@ export interface PacketViews {
   bondA: Int32Array;
   bondB: Int32Array;
   biteBursts: Float32Array;
+  virions: Float32Array;
 }
 
 export function createPacketViews(buffer: ArrayBuffer): PacketViews {
@@ -51,6 +59,8 @@ export function createPacketViews(buffer: ArrayBuffer): PacketViews {
   offset += MAX_BONDS * 4;
   const biteBursts = new Float32Array(buffer, offset, MAX_BITE_BURSTS * BITE_BURST_FLOATS);
   offset += MAX_BITE_BURSTS * BITE_BURST_FLOATS * 4;
+  const virions = new Float32Array(buffer, offset, MAX_VIRIONS * VIRION_FLOATS);
+  offset += MAX_VIRIONS * VIRION_FLOATS * 4;
   const type = new Uint8Array(buffer, offset, MAX_PARTICLES);
   offset += MAX_PARTICLES;
   const role = new Uint8Array(buffer, offset, MAX_PARTICLES);
@@ -58,7 +68,7 @@ export function createPacketViews(buffer: ArrayBuffer): PacketViews {
   const race = new Uint8Array(buffer, offset, MAX_PARTICLES);
   offset += MAX_PARTICLES;
   const grabMask = new Uint8Array(buffer, offset, MAX_PARTICLES);
-  return { buffer, posX, posY, posZ, energy, type, role, race, organismId, grabMask, bondA, bondB, biteBursts };
+  return { buffer, posX, posY, posZ, energy, type, role, race, organismId, grabMask, bondA, bondB, biteBursts, virions };
 }
 
 export type WorkerCommand =
@@ -67,8 +77,10 @@ export type WorkerCommand =
   | { type: 'updateParams'; patch: Partial<SimParams> }
   | { type: 'setMode'; mode: SimMode }
   | { type: 'loadPreset'; presetId: string }
+  | { type: 'launchCustomWorld'; config: WorldSetupConfig }
   | { type: 'resetPositions' }
   | { type: 'resetPhysics' }
+  | { type: 'resetWorldSettings' }
   | { type: 'setMatrix'; row: number; col: number; value: number }
   | { type: 'randomizeMatrix' }
   | { type: 'symmetrizeMatrix' }
@@ -80,6 +92,7 @@ export type WorkerCommand =
   | { type: 'redistributeEvenly' }
   | { type: 'spawnOrganism'; archetype: OrganismArchetypeId; x: number; y: number }
   | { type: 'spawnGenome'; genome: OrganismGenome; x: number; y: number; count: number }
+  | { type: 'spawnVirus'; x?: number; y?: number; targetRace?: RaceId; count?: number; kind?: VirusKind }
   | { type: 'saveCustomGenome'; genome: OrganismGenome }
   | { type: 'deleteCustomGenome'; id: string }
   | { type: 'beginGrab'; reqId: number; x: number; y: number; radius: number; preferredZNorm: number }
@@ -95,6 +108,7 @@ export type WorkerResponse =
       activeCount: number;
       bondCount: number;
       biteBurstCount: number;
+      virionCount: number;
       worldWidth: number;
       worldHeight: number;
       worldDepth: number;
@@ -102,6 +116,7 @@ export type WorkerResponse =
       bioEnabled: boolean;
       biomesEnabled: boolean;
       obstaclesEnabled: boolean;
+      mapId: MapId;
       temperature: number;
       lightExposure: number;
       toxicity: number;
@@ -153,8 +168,12 @@ function packAndPostFrame(
   views.organismId.set(b.organismId.subarray(0, n));
   const gm = engine.getGrabMask();
   const fl = engine.getFlashTimers();
+  const inf = engine.getInfectedMask();
   for (let i = 0; i < n; i++) {
-    views.grabMask[i] = (gm[i] !== 0 ? 1 : 0) | (fl[i] > 0.01 ? 2 : 0);
+    views.grabMask[i] =
+      (gm[i] !== 0 ? 1 : 0) |
+      (fl[i] > 0.01 ? 2 : 0) |
+      (inf[i] !== 0 ? 4 : 0);
   }
   if (bc > 0) {
     views.bondA.set(bonds.bondA.subarray(0, bc));
@@ -164,6 +183,11 @@ function packAndPostFrame(
   const bbc = Math.min(bursts.count, MAX_BITE_BURSTS);
   if (bbc > 0) {
     views.biteBursts.set(bursts.data.subarray(0, bbc * BITE_BURST_FLOATS));
+  }
+  const virs = engine.getVirions();
+  const vc = Math.min(virs.count, MAX_VIRIONS);
+  if (vc > 0) {
+    views.virions.set(virs.data.subarray(0, vc * VIRION_FLOATS));
   }
 
   const world = engine.getWorldSize();
@@ -175,6 +199,7 @@ function packAndPostFrame(
     activeCount: n,
     bondCount: bc,
     biteBurstCount: bbc,
+    virionCount: vc,
     worldWidth: world.width,
     worldHeight: world.height,
     worldDepth: world.depth,
@@ -182,6 +207,7 @@ function packAndPostFrame(
     bioEnabled: params.bioEnabled,
     biomesEnabled: params.biomesEnabled,
     obstaclesEnabled: params.obstaclesEnabled,
+    mapId: engine.getMapId(),
     temperature: env.temperature,
     lightExposure: env.lightExposure,
     toxicity: env.toxicity,
@@ -223,11 +249,17 @@ self.onmessage = (event: MessageEvent<WorkerCommand>) => {
     case 'loadPreset':
       engine.loadPreset(cmd.presetId);
       break;
+    case 'launchCustomWorld':
+      engine.launchCustomWorld(cmd.config);
+      break;
     case 'resetPositions':
       engine.resetPositions();
       break;
     case 'resetPhysics':
       engine.resetPhysicsParams();
+      break;
+    case 'resetWorldSettings':
+      engine.resetWorldSettings();
       break;
     case 'setMatrix':
       engine.setMatrixValue(cmd.row, cmd.col, cmd.value);
@@ -258,6 +290,9 @@ self.onmessage = (event: MessageEvent<WorkerCommand>) => {
       break;
     case 'spawnOrganism':
       engine.spawnOrganism(cmd.archetype, cmd.x, cmd.y);
+      break;
+    case 'spawnVirus':
+      engine.spawnVirus(cmd.x, cmd.y, cmd.targetRace, cmd.count, cmd.kind);
       break;
     case 'spawnGenome':
       for (let i = 0; i < cmd.count; i++) {

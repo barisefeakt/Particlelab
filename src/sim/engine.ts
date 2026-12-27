@@ -1,19 +1,22 @@
 import { DEFAULT_SIM_PARAMS, PRESETS, type SpawnRecipe } from '../config/presets';
 import {
   BIOME_COUNT,
+  BIOME_CURRENT,
   BIOME_SHALLOWS,
   BIOME_TRENCH,
   BIOME_VENT,
-  BIOME_ZONE_COUNT,
-  BIOME_ZONE_SEEDS,
   BIOMES,
   BiomeFieldGrid,
   buildBiomeMatrices,
+  getBiomeZonesForMap,
   sampleCurrentFieldInto,
 } from './biomes';
 import {
+  ALL_CATALOG_GENOMES,
   classifyGenomePhenotype,
   cloneGenome,
+  colonyPatternCode,
+  colonyPatternFromCode,
   computeGenomeElongation,
   crossoverGenomes,
   getStarterGenomeByArchetype,
@@ -21,41 +24,61 @@ import {
   mutateGenome,
   REEF_GENOME,
   resolveGenomeBrain,
+  resolveGenomeOptTemp,
+  resolveGenomeToxResist,
+  specCodeFromGenome,
+  specNameFromCode,
   STARTER_GENOMES,
   validateGenome,
 } from './genome';
 import { ROLE_MASS } from './organisms';
 import {
+  countSymbiontBits,
   DEFAULT_RACE_MATRIX,
+  getExclusiveRoleBit,
   getRaceName,
   getRoleNutritionYield,
+  getSymbiontRoleNames,
+  isRoleFunctionalForOrganism,
   isRoleFunctionalForRace,
+  ROLE_NATIVE_RACE,
 } from './races';
 import { SpatialGrid } from './spatialGrid';
-import { FUNGI_ANCHOR_HINTS, PLANT_ANCHOR_HINTS, TerrainField } from './terrain';
+import {
+  evaluateRockMineralRichness,
+  getAnchorHintsForMap,
+  getMapEnvDefaults,
+  normalizeMapId,
+  TerrainField,
+} from './terrain';
 import {
   type BondBuffers,
   type CameraState,
   type GrabState,
   type HudSnapshot,
   type InspectedOrganism,
+  type MapId,
   BITE_BURST_FLOATS,
   MAX_BITE_BURSTS,
   MAX_BONDS,
   MAX_PARTICLES,
   MAX_TYPES,
+  MAX_VIRIONS,
   MIN_TYPES,
+  VIRION_FLOATS,
   type OpticsParams,
   type OrganismAiState,
   type OrganismArchetypeId,
   type OrganismGenome,
   type ParticleBuffers,
   type PopulationHistory,
+  RACE_ANIMAL,
   RACE_ARCHAEA,
   RACE_BACTERIA,
   RACE_COUNT,
   RACE_FUNGI,
   RACE_PLANT,
+  RACE_PROTIST,
   type RaceId,
   ROLE_ANCHOR,
   ROLE_ARMOR,
@@ -70,12 +93,16 @@ import {
   ROLE_MUSCLE,
   ROLE_NUTRIENT,
   ROLE_SENSOR,
+  ROLE_SYNAPSE,
   ROLE_TOXIN,
+  ROLE_VACUOLE,
   type SeasonState,
   type SimMode,
   type SimParams,
+  type VirusKind,
   WORLD_HEIGHT,
   WORLD_WIDTH,
+  type WorldSetupConfig,
 } from './types';
 
 function clamp(v: number, min: number, max: number): number {
@@ -135,6 +162,9 @@ const AI_NAMES: readonly OrganismAiState[] = [
 ];
 
 const MAX_ORGANISMS = 4096;
+const ORG_GRID_W = 28;
+const ORG_GRID_H = 20;
+const ORG_GRID_CELLS = ORG_GRID_W * ORG_GRID_H;
 const MAX_PENDING_BUDS = 6;
 const MAX_PENDING_LINKS = 12;
 const DAY_PERIOD_SEC = 90;
@@ -229,6 +259,26 @@ export class ParticleEngine {
   private readonly orgHasMuscles = new Uint8Array(MAX_ORGANISMS);
   private readonly orgHasLink = new Uint8Array(MAX_ORGANISMS);
   private readonly orgHasToxin = new Uint8Array(MAX_ORGANISMS);
+  private readonly orgHasVacuole = new Uint8Array(MAX_ORGANISMS);
+  private readonly orgHasSynapse = new Uint8Array(MAX_ORGANISMS);
+  private readonly orgColonyPattern = new Uint8Array(MAX_ORGANISMS);
+  private readonly orgColonyMaxSize = new Uint8Array(MAX_ORGANISMS);
+  private readonly orgColonySize = new Uint8Array(MAX_ORGANISMS);
+  private readonly orgColonyRoot = new Int32Array(MAX_ORGANISMS);
+  private readonly orgColonyParent = new Int32Array(MAX_ORGANISMS);
+  private readonly orgSymbiontMask = new Uint8Array(MAX_ORGANISMS);
+  private readonly orgViralResist = new Float32Array(MAX_ORGANISMS);
+  private readonly orgOptTemp = new Float32Array(MAX_ORGANISMS);
+  private readonly orgToxResist = new Float32Array(MAX_ORGANISMS);
+  private readonly orgInfectedStrain = new Int32Array(MAX_ORGANISMS);
+  private readonly orgInfectionLoad = new Float32Array(MAX_ORGANISMS);
+  private readonly orgInfectedTargetRace = new Uint8Array(MAX_ORGANISMS);
+  private readonly orgInfectedKind = new Uint8Array(MAX_ORGANISMS);
+  private readonly orgProphageStrain = new Int32Array(MAX_ORGANISMS);
+  private readonly orgProphageTargetRace = new Uint8Array(MAX_ORGANISMS);
+  private readonly orgImmuneStrain = new Int32Array(MAX_ORGANISMS);
+  private readonly orgSpec = new Uint8Array(MAX_ORGANISMS);
+  private readonly particleInfected = new Uint8Array(MAX_PARTICLES);
   private readonly orgLineageId = new Int32Array(MAX_ORGANISMS);
   private readonly orgElongation = new Float32Array(MAX_ORGANISMS);
   private readonly orgColonyBonds = new Uint8Array(MAX_ORGANISMS);
@@ -255,6 +305,25 @@ export class ParticleEngine {
   private readonly particleFlash = new Float32Array(MAX_PARTICLES);
   private readonly biteBursts = new Float32Array(MAX_BITE_BURSTS * BITE_BURST_FLOATS);
   private biteBurstCount = 0;
+
+  // Acellular Lytic Phage Virion Pool (zero pairwise force overhead)
+  private readonly virionX = new Float32Array(MAX_VIRIONS);
+  private readonly virionY = new Float32Array(MAX_VIRIONS);
+  private readonly virionZ = new Float32Array(MAX_VIRIONS);
+  private readonly virionVx = new Float32Array(MAX_VIRIONS);
+  private readonly virionVy = new Float32Array(MAX_VIRIONS);
+  private readonly virionAge = new Float32Array(MAX_VIRIONS);
+  private readonly virionMaxAge = new Float32Array(MAX_VIRIONS);
+  private readonly virionTargetRace = new Uint8Array(MAX_VIRIONS);
+  private readonly virionKind = new Uint8Array(MAX_VIRIONS);
+  private readonly virionStrain = new Int32Array(MAX_VIRIONS);
+  private readonly virionRenderData = new Float32Array(MAX_VIRIONS * VIRION_FLOATS);
+  private activeVirionCount = 0;
+  private nextViralStrainId = 1;
+  private viralEmergenceTimer = 0;
+  private endosymbiosisCount = 0;
+  private cachedInfectedCount = 0;
+  private sEffectiveMutRate = 0.35;
   private readonly particleColonyBonds = new Uint8Array(MAX_PARTICLES);
   private readonly orgLunge = new Uint8Array(MAX_ORGANISMS);
   private readonly activeOrgSlots = new Int32Array(MAX_ORGANISMS);
@@ -266,6 +335,8 @@ export class ParticleEngine {
   private readonly orgSightZ = new Float32Array(MAX_ORGANISMS);
   private readonly orgEvadeX = new Float32Array(MAX_ORGANISMS);
   private readonly orgEvadeY = new Float32Array(MAX_ORGANISMS);
+  private readonly orgCellHead = new Int16Array(ORG_GRID_CELLS);
+  private readonly orgCellNext = new Int16Array(MAX_ORGANISMS);
   private sightTimer = 0;
   private readonly adjHead = new Int32Array(MAX_PARTICLES);
   private readonly adjTo = new Int32Array(MAX_BONDS * 2);
@@ -289,6 +360,8 @@ export class ParticleEngine {
   private readonly budDirZ = new Float32Array(MAX_PENDING_BUDS);
   private readonly budIsRunner = new Uint8Array(MAX_PENDING_BUDS);
   private readonly budIsColonial = new Uint8Array(MAX_PENDING_BUDS);
+  private readonly budParentLinkIdx = new Int32Array(MAX_PENDING_BUDS);
+  private readonly budLinkPolarity = new Int8Array(MAX_PENDING_BUDS);
   private readonly budMateSlot = new Uint16Array(MAX_PENDING_BUDS);
   private readonly budHeading = new Float32Array(MAX_PENDING_BUDS);
   private pendingBudCount = 0;
@@ -303,6 +376,8 @@ export class ParticleEngine {
   private readonly histArchaea = new Uint16Array(HISTORY_LEN);
   private readonly histFungi = new Uint16Array(HISTORY_LEN);
   private readonly histBacteria = new Uint16Array(HISTORY_LEN);
+  private readonly histProtist = new Uint16Array(HISTORY_LEN);
+  private readonly histAnimal = new Uint16Array(HISTORY_LEN);
   private readonly histLineages = new Uint16Array(HISTORY_LEN);
   private histHead = 0;
   private histCount = 0;
@@ -326,8 +401,13 @@ export class ParticleEngine {
   // Organic rock/cave SDF terrain field & surface anchoring caches
   private readonly terrainField = new TerrainField();
   private readonly terrainScratch = new Float32Array(3);
+  private readonly terrainScratch4 = new Float32Array(4);
   private readonly openSpotScratch = new Float32Array(2);
   private readonly particleAnchored = new Uint8Array(MAX_PARTICLES);
+  private readonly particleTerrainDist = new Float32Array(MAX_PARTICLES);
+  private readonly particleTerrainNx = new Float32Array(MAX_PARTICLES);
+  private readonly particleTerrainNy = new Float32Array(MAX_PARTICLES);
+  private readonly particleWaterDepth = new Float32Array(MAX_PARTICLES);
 
   // Per-step scalar scratch state (avoids closure allocations in step() hot loop)
   private sClampedDt = 0;
@@ -371,6 +451,7 @@ export class ParticleEngine {
   private readonly speciesSlots: Uint8Array;
   private readonly matrixFlat: Float32Array;
   private readonly raceCounts = new Int32Array(RACE_COUNT);
+  private readonly raceShare = new Float32Array(RACE_COUNT);
   private readonly raceExtinctTimer = new Float32Array(RACE_COUNT);
 
   private worldWidth: number;
@@ -390,6 +471,8 @@ export class ParticleEngine {
   private cachedOrganismCount = 0;
   private lastStepMs = 0;
   private activePresetId: string | null = null;
+  private activeMapId: MapId = 'archipelago';
+  private allowedRefugeMask = (1 << RACE_COUNT) - 1;
 
   constructor(worldWidth = WORLD_WIDTH, worldHeight = WORLD_HEIGHT) {
     this.buffers = {
@@ -443,7 +526,12 @@ export class ParticleEngine {
 
     this.spatialGrid = new SpatialGrid();
     this.params = { ...DEFAULT_SIM_PARAMS };
-    this.terrainField.rebuild(worldWidth, worldHeight, this.params.boundaryMode !== 'wrap');
+    this.terrainField.rebuild(
+      worldWidth,
+      worldHeight,
+      this.params.boundaryMode !== 'wrap',
+      this.activeMapId
+    );
     this.speciesSlots = new Uint8Array(MAX_TYPES);
     for (let i = 0; i < MAX_TYPES; i++) {
       this.speciesSlots[i] = i;
@@ -531,6 +619,8 @@ export class ParticleEngine {
         let hasMuscle = 0;
         let hasLink = 0;
         let hasToxin = 0;
+        let hasVacuole = 0;
+        let hasSynapse = 0;
         for (let i = 0; i < genome.nodes.length; i++) {
           const nr = genome.nodes[i].role;
           if (nr === ROLE_MOUTH && hasMouth < 255) hasMouth++;
@@ -538,6 +628,8 @@ export class ParticleEngine {
           else if (nr === ROLE_MUSCLE) hasMuscle = 1;
           else if (nr === ROLE_LINK) hasLink = 1;
           else if (nr === ROLE_TOXIN) hasToxin = 1;
+          else if (nr === ROLE_VACUOLE) hasVacuole = 1;
+          else if (nr === ROLE_SYNAPSE) hasSynapse = 1;
         }
         this.orgUsed[s] = 1;
         this.orgIdBySlot[s] = orgId;
@@ -566,6 +658,25 @@ export class ParticleEngine {
         this.orgHasMuscles[s] = hasMuscle;
         this.orgHasLink[s] = hasLink;
         this.orgHasToxin[s] = hasToxin;
+        this.orgHasVacuole[s] = hasVacuole;
+        this.orgHasSynapse[s] = hasSynapse;
+        const pCode = colonyPatternCode(genome.colonyPattern);
+        this.orgColonyPattern[s] = hasLink && pCode === 0 ? 1 : pCode;
+        this.orgColonyMaxSize[s] = hasLink ? clamp(genome.colonyMaxSize ?? 5, 2, 6) : 1;
+        this.orgColonySize[s] = 1;
+        this.orgColonyRoot[s] = s;
+        this.orgSymbiontMask[s] = genome.symbiontMask ?? 0;
+        this.orgViralResist[s] = clamp(genome.traits.viralResist ?? 0.15, 0.02, 0.85);
+        this.orgOptTemp[s] = resolveGenomeOptTemp(genome);
+        this.orgToxResist[s] = resolveGenomeToxResist(genome);
+        this.orgInfectedStrain[s] = 0;
+        this.orgInfectionLoad[s] = 0;
+        this.orgInfectedTargetRace[s] = 0;
+        this.orgInfectedKind[s] = 0;
+        this.orgProphageStrain[s] = 0;
+        this.orgProphageTargetRace[s] = 0;
+        this.orgImmuneStrain[s] = 0;
+        this.orgSpec[s] = specCodeFromGenome(genome.specialization);
         this.orgLineageId[s] = genome.lineageId;
         this.orgElongation[s] = computeGenomeElongation(genome.nodes);
         this.orgColonyBonds[s] = 0;
@@ -621,8 +732,35 @@ export class ParticleEngine {
     this.orgHasMuscles.fill(0);
     this.orgHasLink.fill(0);
     this.orgHasToxin.fill(0);
+    this.orgHasVacuole.fill(0);
+    this.orgHasSynapse.fill(0);
+    this.orgColonyPattern.fill(0);
+    this.orgColonyMaxSize.fill(1);
+    this.orgColonySize.fill(1);
+    this.orgColonyRoot.fill(0);
+    this.orgSymbiontMask.fill(0);
+    this.orgViralResist.fill(0.15);
+    this.orgInfectedStrain.fill(0);
+    this.orgInfectionLoad.fill(0);
+    this.orgInfectedTargetRace.fill(0);
+    this.orgInfectedKind.fill(0);
+    this.orgProphageStrain.fill(0);
+    this.orgProphageTargetRace.fill(0);
+    this.orgImmuneStrain.fill(0);
+    this.orgSpec.fill(0);
+    this.particleInfected.fill(0);
+    this.activeVirionCount = 0;
+    this.viralEmergenceTimer = 0;
+    this.cachedInfectedCount = 0;
+    this.endosymbiosisCount = 0;
     this.orgLineageId.fill(0);
     this.orgColonyBonds.fill(0);
+    this.orgHasVacuole.fill(0);
+    this.orgHasSynapse.fill(0);
+    this.orgColonyPattern.fill(0);
+    this.orgColonyMaxSize.fill(1);
+    this.orgColonySize.fill(1);
+    this.orgColonyRoot.fill(0);
     this.orgGrowthScale.fill(1.0);
     this.orgColonialKin.fill(0);
     this.orgLaunchedSpore.fill(0);
@@ -630,6 +768,7 @@ export class ParticleEngine {
     this.orgGenomes.fill(null);
     this.raceCounts.fill(0);
     this.raceExtinctTimer.fill(0);
+    this.allowedRefugeMask = (1 << RACE_COUNT) - 1;
     this.cachedOrganismCount = 0;
     this.cachedLineageCount = 0;
     this.coreConnectivityDirty = true;
@@ -725,6 +864,9 @@ export class ParticleEngine {
     const cz = sumZ / count;
     const bCell = this.biomeGrid.sampleCellIndex(cx, cy, this.worldWidth, this.worldHeight);
     const biomeId = this.params.biomesEnabled ? this.biomeGrid.biomeId[bCell] : 0;
+    const waterDepth = this.params.obstaclesEnabled
+      ? this.terrainField.sampleDepth(cx, cy, this.worldWidth, this.worldHeight)
+      : 0.5;
     const race = clamp(this.orgRace[slot], 0, RACE_COUNT - 1) as RaceId;
 
     return {
@@ -741,6 +883,7 @@ export class ParticleEngine {
       biomeName: this.params.biomesEnabled
         ? BIOMES[biomeId]?.name ?? 'Open Fluid'
         : 'Uniform Fluid',
+      waterDepth,
       dotCount: count,
       avgEnergy: sumE / count,
       ageSeconds: this.orgAge[slot],
@@ -750,6 +893,18 @@ export class ParticleEngine {
       centerZ: cz,
       anchored: this.orgAnchoredCount[slot] > 0,
       colonyBonds: this.orgColonyBonds[slot],
+      colonySize: Math.max(1, this.orgColonySize[slot]),
+      colonyPattern: colonyPatternFromCode(this.orgColonyPattern[slot]),
+      colonyMaxSize: Math.max(1, this.orgColonyMaxSize[slot]),
+      symbiontMask: this.orgSymbiontMask[slot],
+      symbiontRoles: getSymbiontRoleNames(this.orgSymbiontMask[slot]),
+      infected: this.orgInfectedStrain[slot] > 0,
+      infectionProgress: clamp(this.orgInfectionLoad[slot], 0, 1),
+      immune: this.orgImmuneStrain[slot] > 0,
+      prophage: this.orgProphageStrain[slot] > 0,
+      specialization: specNameFromCode(this.orgSpec[slot]),
+      optTemp: this.orgOptTemp[slot],
+      toxResist: this.orgToxResist[slot],
       brain: resolveGenomeBrain(genome),
       genome: cloneGenome(genome),
     };
@@ -981,7 +1136,8 @@ export class ParticleEngine {
   }
 
   private findTypeForSlot(slot: number): number {
-    const clampedSlot = slot === ROLE_ANCHOR || slot === ROLE_LINK ? ROLE_MEMBRANE : slot > 7 ? 7 : slot;
+    const clampedSlot =
+      slot === ROLE_ANCHOR || slot === ROLE_LINK ? ROLE_MEMBRANE : slot > 7 ? 7 : slot;
     for (let t = 0; t < this.params.numTypes; t++) {
       if (this.speciesSlots[t] === clampedSlot) return t;
     }
@@ -1115,6 +1271,7 @@ export class ParticleEngine {
       this.detachedTimer[idx] = 0;
       this.particleFlash[idx] = 0;
       this.particleColonyBonds[idx] = 0;
+      this.particleAnchored[idx] = 0;
       this.reproCooldown[idx] = 6.0 + Math.random() * 6.0;
     }
 
@@ -1127,7 +1284,7 @@ export class ParticleEngine {
       const ddx = bNode.dx - aNode.dx;
       const ddy = bNode.dy - aNode.dy;
       const ddz = bNode.dz - aNode.dz;
-      const restLen = Math.sqrt(ddx * ddx + ddy * ddy + ddz * ddz);
+      const restLen = clamp(Math.sqrt(ddx * ddx + ddy * ddy + ddz * ddz), 16, 66);
       this.addBondInternal(baseIdx + na, baseIdx + nb, restLen, baseStiff * stiffMul);
     }
 
@@ -1243,8 +1400,35 @@ export class ParticleEngine {
     this.orgHasMuscles.fill(0);
     this.orgHasLink.fill(0);
     this.orgHasToxin.fill(0);
+    this.orgHasVacuole.fill(0);
+    this.orgHasSynapse.fill(0);
+    this.orgColonyPattern.fill(0);
+    this.orgColonyMaxSize.fill(1);
+    this.orgColonySize.fill(1);
+    this.orgColonyRoot.fill(0);
+    this.orgSymbiontMask.fill(0);
+    this.orgViralResist.fill(0.15);
+    this.orgInfectedStrain.fill(0);
+    this.orgInfectionLoad.fill(0);
+    this.orgInfectedTargetRace.fill(0);
+    this.orgInfectedKind.fill(0);
+    this.orgProphageStrain.fill(0);
+    this.orgProphageTargetRace.fill(0);
+    this.orgImmuneStrain.fill(0);
+    this.orgSpec.fill(0);
+    this.particleInfected.fill(0);
+    this.activeVirionCount = 0;
+    this.viralEmergenceTimer = 0;
+    this.cachedInfectedCount = 0;
+    this.endosymbiosisCount = 0;
     this.orgLineageId.fill(0);
     this.orgColonyBonds.fill(0);
+    this.orgHasVacuole.fill(0);
+    this.orgHasSynapse.fill(0);
+    this.orgColonyPattern.fill(0);
+    this.orgColonyMaxSize.fill(1);
+    this.orgColonySize.fill(1);
+    this.orgColonyRoot.fill(0);
     this.orgGrowthScale.fill(1.0);
     this.orgColonialKin.fill(0);
     this.orgLaunchedSpore.fill(0);
@@ -1308,8 +1492,12 @@ export class ParticleEngine {
       };
     };
 
+    const anchorHints = getAnchorHintsForMap(this.activeMapId);
+    const PLANT_ANCHOR_HINTS = anchorHints.plant;
+    const FUNGI_ANCHOR_HINTS = anchorHints.fungi;
     const pickBiomePos = (targetBiome: number, spread: number) => {
-      const matches = BIOME_ZONE_SEEDS.filter((z) => z.biomeId === targetBiome);
+      const zones = getBiomeZonesForMap(this.activeMapId);
+      const matches = zones.filter((z) => z.biomeId === targetBiome);
       if (matches.length === 0) return pickHubPos(spread);
       const z = matches[Math.floor(Math.random() * matches.length)];
       return {
@@ -1431,6 +1619,138 @@ export class ParticleEngine {
     for (let i = 0; i < recipe.predators; i++) {
       const p = i % 2 === 0 ? pickBiomePos(BIOME_TRENCH, 290) : pickHubPos(330);
       this.spawnGenome(STARTER_GENOMES[4], p.x, p.y, p.z);
+    }
+    const ciliateCount = recipe.ciliates ?? 0;
+    for (let i = 0; i < ciliateCount; i++) {
+      const p = pickHubPos(300);
+      this.spawnGenome(STARTER_GENOMES[8], p.x, p.y, p.z);
+    }
+    const filamentCount = recipe.filaments ?? 0;
+    for (let i = 0; i < filamentCount; i++) {
+      const p = pickBiomePos(BIOME_SHALLOWS, 280);
+      this.spawnGenome(STARTER_GENOMES[9], p.x, p.y, clamp(0.68 * D + (Math.random() - 0.5) * 0.14 * D, 0.2 * D, 0.9 * D));
+    }
+    const slimeCount = recipe.slimeMolds ?? 0;
+    for (let i = 0; i < slimeCount; i++) {
+      const p = pickBiomePos(BIOME_TRENCH, 280);
+      this.spawnGenome(STARTER_GENOMES[10], p.x, p.y, p.z);
+    }
+    const parasiteCount = recipe.parasites ?? 0;
+    for (let i = 0; i < parasiteCount; i++) {
+      const p = pickHubPos(310);
+      this.spawnGenome(STARTER_GENOMES[11], p.x, p.y, p.z);
+    }
+    const diatomCount = recipe.diatoms ?? 0;
+    for (let i = 0; i < diatomCount; i++) {
+      const p = pickBiomePos(BIOME_SHALLOWS, 280);
+      this.spawnGenome(STARTER_GENOMES[12], p.x, p.y, p.z);
+    }
+    const acidCount = recipe.acidophiles ?? 0;
+    for (let i = 0; i < acidCount; i++) {
+      const p = i % 2 === 0 ? pickBiomePos(BIOME_VENT, 270) : pickBiomePos(BIOME_TRENCH, 290);
+      this.spawnGenome(STARTER_GENOMES[13], p.x, p.y, p.z);
+    }
+    const methanoCount = recipe.methanogens ?? 0;
+    for (let i = 0; i < methanoCount; i++) {
+      const p = pickBiomePos(BIOME_TRENCH, 280);
+      this.spawnGenome(STARTER_GENOMES[14], p.x, p.y, clamp(0.24 * D + Math.random() * 0.22 * D, 0.12 * D, 0.6 * D));
+    }
+    const cryoCount = recipe.cryos ?? 0;
+    for (let i = 0; i < cryoCount; i++) {
+      const p = pickHubPos(340);
+      this.spawnGenome(STARTER_GENOMES[15], p.x, p.y, p.z);
+    }
+    const lichenCount = recipe.caveLichens ?? 0;
+    for (let i = 0; i < lichenCount; i++) {
+      if (this.params.obstaclesEnabled) {
+        const hint = FUNGI_ANCHOR_HINTS[i % FUNGI_ANCHOR_HINTS.length];
+        this.terrainField.findSurfaceAnchorSpot(
+          hint[0] + (Math.random() - 0.5) * 0.06,
+          hint[1] + (Math.random() - 0.5) * 0.06,
+          W,
+          H,
+          spotScratch
+        );
+        const heading = spotScratch[2];
+        this.spawnGenome(
+          STARTER_GENOMES[16],
+          spotScratch[0] + Math.cos(heading) * 26,
+          spotScratch[1] + Math.sin(heading) * 26,
+          (0.20 + Math.random() * 0.60) * D,
+          0, 0, 0, heading
+        );
+      } else {
+        const p = pickHubPos(300);
+        this.spawnGenome(STARTER_GENOMES[16], p.x, p.y, p.z);
+      }
+    }
+    const snareCount = recipe.snareFungi ?? 0;
+    for (let i = 0; i < snareCount; i++) {
+      const p = pickBiomePos(BIOME_TRENCH, 300);
+      this.spawnGenome(STARTER_GENOMES[17], p.x, p.y, p.z);
+    }
+    const yeastCount = recipe.yeasts ?? 0;
+    for (let i = 0; i < yeastCount; i++) {
+      const p = pickHubPos(300);
+      this.spawnGenome(STARTER_GENOMES[18], p.x, p.y, p.z);
+    }
+    const bacillusCount = recipe.bacilli ?? 0;
+    for (let i = 0; i < bacillusCount; i++) {
+      const p = pickHubPos(310);
+      this.spawnGenome(STARTER_GENOMES[19], p.x, p.y, p.z);
+    }
+    const volvoxCount = recipe.volvox ?? 0;
+    for (let i = 0; i < volvoxCount; i++) {
+      const p = pickBiomePos(BIOME_SHALLOWS, 280);
+      this.spawnGenome(STARTER_GENOMES[20], p.x, p.y, p.z);
+    }
+    const hydraCount = recipe.hydras ?? 0;
+    for (let i = 0; i < hydraCount; i++) {
+      if (this.params.obstaclesEnabled) {
+        const hint = PLANT_ANCHOR_HINTS[i % PLANT_ANCHOR_HINTS.length];
+        this.terrainField.findSurfaceAnchorSpot(
+          hint[0] + (Math.random() - 0.5) * 0.06,
+          hint[1] + (Math.random() - 0.5) * 0.06,
+          W,
+          H,
+          spotScratch
+        );
+        const heading = spotScratch[2];
+        this.spawnGenome(
+          STARTER_GENOMES[21],
+          spotScratch[0] + Math.cos(heading) * 28,
+          spotScratch[1] + Math.sin(heading) * 28,
+          (0.20 + Math.random() * 0.60) * D,
+          0, 0, 0, heading
+        );
+      } else {
+        const p = pickHubPos(300);
+        this.spawnGenome(STARTER_GENOMES[21], p.x, p.y, p.z);
+      }
+    }
+    const mossCount = recipe.mosses ?? 0;
+    for (let i = 0; i < mossCount; i++) {
+      if (this.params.obstaclesEnabled) {
+        const hint = PLANT_ANCHOR_HINTS[(i + 2) % PLANT_ANCHOR_HINTS.length];
+        this.terrainField.findSurfaceAnchorSpot(
+          hint[0] + (Math.random() - 0.5) * 0.06,
+          hint[1] + (Math.random() - 0.5) * 0.06,
+          W,
+          H,
+          spotScratch
+        );
+        const heading = spotScratch[2];
+        this.spawnGenome(
+          STARTER_GENOMES[22],
+          spotScratch[0] + Math.cos(heading) * 24,
+          spotScratch[1] + Math.sin(heading) * 24,
+          (0.20 + Math.random() * 0.60) * D,
+          0, 0, 0, heading
+        );
+      } else {
+        const p = pickBiomePos(BIOME_SHALLOWS, 280);
+        this.spawnGenome(STARTER_GENOMES[22], p.x, p.y, p.z);
+      }
     }
     for (let i = 0; i < recipe.nutrientClouds; i++) {
       const p = pickHubPos(320);
@@ -1589,7 +1909,7 @@ export class ParticleEngine {
     }
 
     const totalDt = baseDt * speed;
-    const substeps = Math.min(12, Math.max(1, Math.ceil(totalDt / 0.022)));
+    const substeps = Math.min(8, Math.max(1, Math.ceil(totalDt / 0.028)));
     const subDt = Math.min(0.033, totalDt / substeps);
     const tStart = typeof performance !== 'undefined' ? performance.now() : 0;
     for (let s = 0; s < substeps; s++) {
@@ -1658,15 +1978,19 @@ export class ParticleEngine {
           : 1.0;
     const chemoTempMul = Math.abs(temp - 25) > 0.01 ? clamp(0.55 + 0.45 * (temp / 25), 0.40, 2.2) : 1.0;
     const coldPhotoMul = temp < 12 ? clamp(0.55 + 0.45 * (temp / 12), 0.50, 1.0) : 1.0;
-    const heatStressBase = temp > 48 ? ((temp - 48) / 16) * 0.022 : 0;
     const uvStressBase = lightExp > 1.85 ? (lightExp - 1.85) * 0.018 : 0;
     const uvMutBonus = lightExp > 1.85 ? (lightExp - 1.85) * 0.22 : 0;
     const effectiveMutRate = clamp(this.params.mutationRate + tox * 0.35 + uvMutBonus, 0, 1.0);
+    this.sEffectiveMutRate = effectiveMutRate;
     const cap = clamp(this.params.carryingCapacity, 500, MAX_PARTICLES);
     const popLoad = n / cap;
-    const resourceFactor = popLoad <= 0.80 ? 1.0 : clamp((1.05 - popLoad) / 0.25, 0.08, 1.0);
-    const crowdMetabMul = popLoad <= 0.88 ? 1.0 : 1.0 + (popLoad - 0.88) * 6.5;
-    const maxLifespan = popLoad > 0.90 ? 115 : 180;
+    const resourceFactor =
+      popLoad <= 0.55 ? 1.0 : clamp(1.0 - ((popLoad - 0.55) / 0.48) * 0.86, 0.14, 1.0);
+    const crowdMetabMul = popLoad <= 0.94 ? 1.0 : 1.0 + (popLoad - 0.94) * 3.5;
+    const maxLifespan =
+      popLoad <= 0.75 ? 180 : popLoad >= 1.0 ? 95 : 180 - ((popLoad - 0.75) / 0.25) * 85;
+    const popBudPenalty =
+      popLoad <= 0.70 ? 0 : clamp((popLoad - 0.70) / 0.28, 0, 1) * 0.38;
 
     const {
       posX,
@@ -1708,13 +2032,28 @@ export class ParticleEngine {
     accZ.fill(0, 0, n);
     neighborCount.fill(0, 0, n);
 
-    if (bioEnabled || this.activeBondCount > 0 || biomesEnabled) {
+    if (bioEnabled || this.activeBondCount > 0 || biomesEnabled || obstaclesEnabled) {
+      const t4 = this.terrainScratch4;
+      const pTDist = this.particleTerrainDist;
+      const pTNx = this.particleTerrainNx;
+      const pTNy = this.particleTerrainNy;
+      const pWDepth = this.particleWaterDepth;
+      const needMass = bioEnabled || this.activeBondCount > 0 || biomesEnabled;
       for (let i = 0; i < n; i++) {
-        particleInvMass[i] = 1 / (ROLE_MASS[role[i]] ?? 1.0);
+        if (needMass) {
+          particleInvMass[i] = 1 / (ROLE_MASS[role[i]] ?? 1.0);
+        }
         if (biomesEnabled) {
           const cell = biomeGrid.sampleCellIndex(posX[i], posY[i], W, H);
           particleBiomeCell[i] = cell;
           particleBiome[i] = biomeGrid.biomeId[cell];
+        }
+        if (obstaclesEnabled) {
+          this.terrainField.sampleAllInto(posX[i], posY[i], W, H, t4);
+          pTDist[i] = t4[0];
+          pTNx[i] = t4[1];
+          pTNy[i] = t4[2];
+          pWDepth[i] = t4[3];
         }
       }
     }
@@ -1752,7 +2091,6 @@ export class ParticleEngine {
       steerX.fill(0, 0, n);
       steerY.fill(0, 0, n);
       steerZ.fill(0, 0, n);
-      this.particleAnchored.fill(0, 0, n);
       this.particleColonyBonds.fill(0, 0, n);
       const maxOrg = this.highestOrgSlot;
       this.orgColonyBonds.fill(0, 0, maxOrg + 1);
@@ -1765,7 +2103,15 @@ export class ParticleEngine {
         this.refreshCoreConnectivity();
       }
 
-    // Count active inter-organism colonial bonds so per-dot & per-org caps stay exact
+      // Count active inter-organism colonial bonds & compute exact connected colony components via union-find
+      const colParent = this.orgColonyParent;
+      const colSize = this.orgColonySize;
+      const colRoot = this.orgColonyRoot;
+      for (let s = 1; s <= maxOrg; s++) {
+        colParent[s] = s;
+        colSize[s] = 1;
+        colRoot[s] = s;
+      }
       if (this.activeBondCount > 0) {
         for (let bi = 0; bi < this.activeBondCount; bi++) {
           const a = this.bondA[bi];
@@ -1779,7 +2125,37 @@ export class ParticleEngine {
             const sb = particleOrgSlot[b];
             if (sa > 0 && this.orgColonyBonds[sa] < 255) this.orgColonyBonds[sa]++;
             if (sb > 0 && this.orgColonyBonds[sb] < 255) this.orgColonyBonds[sb]++;
+            if (sa > 0 && sb > 0 && sa <= maxOrg && sb <= maxOrg) {
+              let ra = sa;
+              while (colParent[ra] !== ra) ra = colParent[ra];
+              let rb = sb;
+              while (colParent[rb] !== rb) rb = colParent[rb];
+              if (ra !== rb) {
+                if (colSize[ra] < colSize[rb]) {
+                  colParent[ra] = rb;
+                  const nextSz = colSize[rb] + colSize[ra];
+                  colSize[rb] = nextSz > 255 ? 255 : nextSz;
+                } else {
+                  colParent[rb] = ra;
+                  const nextSz = colSize[ra] + colSize[rb];
+                  colSize[ra] = nextSz > 255 ? 255 : nextSz;
+                }
+              }
+            }
           }
+        }
+        for (let s = 1; s <= maxOrg; s++) {
+          if (this.orgUsed[s] === 0) continue;
+          let r = s;
+          while (colParent[r] !== r) r = colParent[r];
+          let curr = s;
+          while (colParent[curr] !== r) {
+            const nxt = colParent[curr];
+            colParent[curr] = r;
+            curr = nxt;
+          }
+          colRoot[s] = r;
+          colSize[s] = colSize[r];
         }
       }
 
@@ -2005,21 +2381,28 @@ export class ParticleEngine {
     // Gentle divergence-free fluid currents & Thermal Vent eddies (glides around obstacles)
     if (biomesEnabled && currentStrength > 0.001) {
       const currScratch = this.currScratch;
-      const tScratch = this.terrainScratch;
+      const pTDist = this.particleTerrainDist;
+      const pTNx = this.particleTerrainNx;
+      const pTNy = this.particleTerrainNy;
       for (let i = 0; i < n; i++) {
         const cell = particleBiomeCell[i];
         const currMul = biomeGrid.currentMul[cell] * currentStrength;
-        sampleCurrentFieldInto(posX[i] * invW, posY[i] * invH, this.simTime, currScratch);
+        sampleCurrentFieldInto(
+          posX[i] * invW,
+          posY[i] * invH,
+          this.simTime,
+          currScratch,
+          this.activeMapId
+        );
         let fx = currScratch[0];
         let fy = currScratch[1];
-        if (obstaclesEnabled) {
-          this.terrainField.sampleInto(posX[i], posY[i], W, H, tScratch);
-          if (tScratch[0] < 55) {
-            const dot = fx * tScratch[1] + fy * tScratch[2];
-            if (dot < 0) {
-              fx -= tScratch[1] * dot;
-              fy -= tScratch[2] * dot;
-            }
+        if (obstaclesEnabled && pTDist[i] < 55) {
+          const tnx = pTNx[i];
+          const tny = pTNy[i];
+          const dot = fx * tnx + fy * tny;
+          if (dot < 0) {
+            fx -= tnx * dot;
+            fy -= tny * dot;
           }
         }
         const dragFactor = organismId[i] === 0 ? 1.35 : particleInvMass[i] * 0.82;
@@ -2068,16 +2451,30 @@ export class ParticleEngine {
         const cxs = this.activeOrgCx;
         const cys = this.activeOrgCy;
         const czs = this.activeOrgCz;
+        const orgCellHead = this.orgCellHead;
+        const orgCellNext = this.orgCellNext;
+        orgCellHead.fill(-1);
         let activeOrgs = 0;
         for (let s = 1; s <= maxOrgLoop; s++) {
           if (this.orgUsed[s] === 0) continue;
           const d = this.orgDotCount[s];
           if (d === 0) continue;
           const invD = 1 / d;
+          const cx = this.orgCenterX[s] * invD;
+          const cy = this.orgCenterY[s] * invD;
           slots[activeOrgs] = s;
-          cxs[activeOrgs] = this.orgCenterX[s] * invD;
-          cys[activeOrgs] = this.orgCenterY[s] * invD;
+          cxs[activeOrgs] = cx;
+          cys[activeOrgs] = cy;
           czs[activeOrgs] = this.orgCenterZ[s] * invD;
+          let gx = Math.floor(cx * invW * ORG_GRID_W);
+          if (gx < 0) gx = 0;
+          else if (gx >= ORG_GRID_W) gx = ORG_GRID_W - 1;
+          let gy = Math.floor(cy * invH * ORG_GRID_H);
+          if (gy < 0) gy = 0;
+          else if (gy >= ORG_GRID_H) gy = ORG_GRID_H - 1;
+          const cell = gy * ORG_GRID_W + gx;
+          orgCellNext[activeOrgs] = orgCellHead[cell];
+          orgCellHead[cell] = activeOrgs;
           activeOrgs++;
         }
 
@@ -2092,37 +2489,74 @@ export class ParticleEngine {
 
           const wPrey = this.orgBrainPrey[s];
           const wThreat = this.orgBrainThreat[s];
+          const wantHunt = wPrey > 0.50 && this.orgHasMouths[s] !== 0;
+          const wantFlee = !wantHunt && wThreat < -0.15 && this.orgHasMuscles[s] !== 0;
+          if (!wantHunt && !wantFlee) continue;
+
           const myRace = this.orgRace[s];
           const cx = cxs[a];
           const cy = cys[a];
+          let gx = Math.floor(cx * invW * ORG_GRID_W);
+          if (gx < 0) gx = 0;
+          else if (gx >= ORG_GRID_W) gx = ORG_GRID_W - 1;
+          let gy = Math.floor(cy * invH * ORG_GRID_H);
+          if (gy < 0) gy = 0;
+          else if (gy >= ORG_GRID_H) gy = ORG_GRID_H - 1;
 
-          if (wPrey > 0.50 && this.orgHasMouths[s] !== 0) {
+          if (wantHunt) {
             const cz = czs[a];
-            let bestD2 = 460 * 460;
+            const hasSyn =
+              this.orgHasSynapse[s] !== 0 &&
+              isRoleFunctionalForOrganism(ROLE_SYNAPSE, myRace, this.orgSymbiontMask[s]);
+            const baseSight = this.orgHasToxin[s] !== 0 ? 560 : 460;
+            const sightRange = hasSyn ? baseSight * 1.3 : baseSight;
+            const sightRange2 = sightRange * sightRange;
+            let bestD2 = sightRange2;
             let bestDx = 0;
             let bestDy = 0;
             let bestDz = 0;
-            for (let b = 0; b < activeOrgs; b++) {
-              if (b === a) continue;
-              const o = slots[b];
-              if (this.orgRace[o] === myRace) continue;
-              let dx = cxs[b] - cx;
-              let dy = cys[b] - cy;
+            const cellRadX = Math.max(1, Math.ceil((sightRange * ORG_GRID_W) / W));
+            const cellRadY = Math.max(1, Math.ceil((sightRange * ORG_GRID_H) / H));
+            for (let oy = -cellRadY; oy <= cellRadY; oy++) {
+              let ngy = gy + oy;
               if (isWrap) {
-                if (dx > halfW) dx -= W;
-                else if (dx < -halfW) dx += W;
-                if (dy > halfH) dy -= H;
-                else if (dy < -halfH) dy += H;
-              }
-              const d2 = dx * dx + dy * dy;
-              if (d2 > 1e-4 && d2 < bestD2) {
-                bestD2 = d2;
-                bestDx = dx;
-                bestDy = dy;
-                bestDz = czs[b] - cz;
+                if (ngy < 0) ngy += ORG_GRID_H;
+                else if (ngy >= ORG_GRID_H) ngy -= ORG_GRID_H;
+              } else if (ngy < 0 || ngy >= ORG_GRID_H) continue;
+              const rowOff = ngy * ORG_GRID_W;
+              for (let ox = -cellRadX; ox <= cellRadX; ox++) {
+                let ngx = gx + ox;
+                if (isWrap) {
+                  if (ngx < 0) ngx += ORG_GRID_W;
+                  else if (ngx >= ORG_GRID_W) ngx -= ORG_GRID_W;
+                } else if (ngx < 0 || ngx >= ORG_GRID_W) continue;
+                let b = orgCellHead[rowOff + ngx];
+                while (b !== -1) {
+                  if (b !== a) {
+                    const o = slots[b];
+                    if (this.orgRace[o] !== myRace) {
+                      let dx = cxs[b] - cx;
+                      let dy = cys[b] - cy;
+                      if (isWrap) {
+                        if (dx > halfW) dx -= W;
+                        else if (dx < -halfW) dx += W;
+                        if (dy > halfH) dy -= H;
+                        else if (dy < -halfH) dy += H;
+                      }
+                      const d2 = dx * dx + dy * dy;
+                      if (d2 > 1e-4 && d2 < bestD2) {
+                        bestD2 = d2;
+                        bestDx = dx;
+                        bestDy = dy;
+                        bestDz = czs[b] - cz;
+                      }
+                    }
+                  }
+                  b = orgCellNext[b];
+                }
               }
             }
-            if (bestD2 < 460 * 460) {
+            if (bestD2 < sightRange2) {
               const dist = Math.sqrt(bestD2);
               const invDist = 1 / dist;
               this.orgSightX[s] = bestDx * invDist * 2.1 * wPrey;
@@ -2132,29 +2566,51 @@ export class ParticleEngine {
                 this.orgLunge[s] = 1;
               }
             }
-          } else if (wThreat < -0.15 && this.orgHasMuscles[s] !== 0) {
+          } else {
             let bestD2 = 210 * 210;
             let fleeDx = 0;
             let fleeDy = 0;
-            for (let b = 0; b < activeOrgs; b++) {
-              if (b === a) continue;
-              const o = slots[b];
-              if (this.orgRace[o] === myRace) continue;
-              if (this.orgBrainPrey[o] <= 0.50 || this.orgHasMouths[o] === 0) continue;
-              let dx = cxs[b] - cx;
-              let dy = cys[b] - cy;
+            for (let oy = -1; oy <= 1; oy++) {
+              let ngy = gy + oy;
               if (isWrap) {
-                if (dx > halfW) dx -= W;
-                else if (dx < -halfW) dx += W;
-                if (dy > halfH) dy -= H;
-                else if (dy < -halfH) dy += H;
-              }
-              const d2 = dx * dx + dy * dy;
-              if (d2 > 1e-4 && d2 < bestD2) {
-                bestD2 = d2;
-                const invDist = 1 / Math.sqrt(d2);
-                fleeDx = -dx * invDist;
-                fleeDy = -dy * invDist;
+                if (ngy < 0) ngy += ORG_GRID_H;
+                else if (ngy >= ORG_GRID_H) ngy -= ORG_GRID_H;
+              } else if (ngy < 0 || ngy >= ORG_GRID_H) continue;
+              const rowOff = ngy * ORG_GRID_W;
+              for (let ox = -1; ox <= 1; ox++) {
+                let ngx = gx + ox;
+                if (isWrap) {
+                  if (ngx < 0) ngx += ORG_GRID_W;
+                  else if (ngx >= ORG_GRID_W) ngx -= ORG_GRID_W;
+                } else if (ngx < 0 || ngx >= ORG_GRID_W) continue;
+                let b = orgCellHead[rowOff + ngx];
+                while (b !== -1) {
+                  if (b !== a) {
+                    const o = slots[b];
+                    if (
+                      this.orgRace[o] !== myRace &&
+                      this.orgBrainPrey[o] > 0.50 &&
+                      this.orgHasMouths[o] !== 0
+                    ) {
+                      let dx = cxs[b] - cx;
+                      let dy = cys[b] - cy;
+                      if (isWrap) {
+                        if (dx > halfW) dx -= W;
+                        else if (dx < -halfW) dx += W;
+                        if (dy > halfH) dy -= H;
+                        else if (dy < -halfH) dy += H;
+                      }
+                      const d2 = dx * dx + dy * dy;
+                      if (d2 > 1e-4 && d2 < bestD2) {
+                        bestD2 = d2;
+                        const invDist = 1 / Math.sqrt(d2);
+                        fleeDx = -dx * invDist;
+                        fleeDy = -dy * invDist;
+                      }
+                    }
+                  }
+                  b = orgCellNext[b];
+                }
               }
             }
             if (bestD2 < 210 * 210) {
@@ -2265,6 +2721,23 @@ export class ParticleEngine {
           this.orgHeadingX[s] = hx * invH;
           this.orgHeadingY[s] = hy * invH;
           this.orgHeadingZ[s] = hz * invH;
+        }
+        // Fauna neural colony coordination: blend heading toward colony root
+        if (
+          this.orgColonyBonds[s] > 0 &&
+          this.orgHasSynapse[s] !== 0 &&
+          isRoleFunctionalForOrganism(ROLE_SYNAPSE, this.orgRace[s], this.orgSymbiontMask[s])
+        ) {
+          const cRoot = this.orgColonyRoot[s];
+          if (cRoot > 0 && cRoot !== s && this.orgUsed[cRoot] !== 0) {
+            const bHx = this.orgHeadingX[s] * 0.72 + this.orgHeadingX[cRoot] * 0.28;
+            const bHy = this.orgHeadingY[s] * 0.72 + this.orgHeadingY[cRoot] * 0.28;
+            const bLen = Math.hypot(bHx, bHy);
+            if (bLen > 1e-5) {
+              this.orgHeadingX[s] = bHx / bLen;
+              this.orgHeadingY[s] = bHy / bLen;
+            }
+          }
         }
 
         const bodyFreq =
@@ -2387,7 +2860,12 @@ export class ParticleEngine {
             energy[b] > 0
           ) {
             const eFlowMul = biomesEnabled ? biomeGrid.energyFlowMul[particleBiomeCell[a]] : 1.0;
-            const eFlow = (energy[a] - energy[b]) * Math.min(0.48, baseEBlend * eFlowMul);
+            const colBoost =
+              organismId[a] !== organismId[b] &&
+              (this.orgColonyBonds[particleOrgSlot[a]] >= 2 || this.orgColonyBonds[particleOrgSlot[b]] >= 2)
+                ? 1.15
+                : 1.0;
+            const eFlow = (energy[a] - energy[b]) * Math.min(0.48, baseEBlend * eFlowMul * colBoost);
             energy[a] -= eFlow;
             energy[b] += eFlow;
           }
@@ -2414,6 +2892,7 @@ export class ParticleEngine {
       this.shedTimer += clampedDt;
       const maxShedFree = Math.round(Math.min(340, cap * 0.07) * nutRich);
       // Surface-anchoring pass for ROLE_ANCHOR (Root / Holdfast) dots near rock/cave walls
+      this.particleAnchored.fill(0, 0, n);
       if (obstaclesEnabled) {
         const tScratch = this.terrainScratch;
         for (let i = 0; i < n; i++) {
@@ -2422,10 +2901,9 @@ export class ParticleEngine {
           const slotA = particleOrgSlot[i];
           // Launched kelp spores keep Holdfast dormant briefly so they escape their parent's wall
           if (slotA > 0 && this.orgLaunchedSpore[slotA] !== 0 && this.orgAge[slotA] < 2.2) continue;
-          this.terrainField.sampleInto(posX[i], posY[i], W, H, tScratch);
-          let dist = tScratch[0];
-          let nx = tScratch[1];
-          let ny = tScratch[2];
+          let dist = this.particleTerrainDist[i];
+          let nx = this.particleTerrainNx[i];
+          let ny = this.particleTerrainNy[i];
           // Allow anchoring to outer soft walls too
           if (!isWrap && dist > 28) {
             if (posX[i] < 26) { dist = posX[i]; nx = 1; ny = 0; }
@@ -2443,7 +2921,22 @@ export class ParticleEngine {
             accY[i] += ny * pull - velY[i] * (isConnected ? 30 : 12);
             accZ[i] -= velZ[i] * (isConnected ? 14 : 6);
             if (isConnected) {
-              energy[i] = Math.min(2.0, energy[i] + 0.075 * nutRich * resourceFactor * crowdScale * clampedDt);
+              const rShareA = race[i] < RACE_COUNT ? this.raceShare[race[i]] : 0;
+              const nicheA =
+                this.cachedOrganismCount >= 24 && rShareA > 0.55
+                  ? clamp(1.0 - (rShareA - 0.55) * 1.45, 0.35, 1.0)
+                  : 1.0;
+              const mineralRich =
+                evaluateRockMineralRichness(posX[i] * invW, posY[i] * invH, this.activeMapId) *
+                (this.particleWaterDepth[i] > 0.55 ? 1.15 : 1.0);
+              const mossRootMul = slotA > 0 && this.orgSpec[slotA] === 9 ? 1.22 : 1.0;
+              const baseRate =
+                race[i] === RACE_FUNGI ? 0.095 : race[i] === RACE_PLANT ? 0.075 : 0.032;
+              energy[i] = Math.min(
+                2.0,
+                energy[i] +
+                  baseRate * mossRootMul * mineralRich * nutRich * resourceFactor * crowdScale * nicheA * clampedDt
+              );
             }
           } else if (dist < 145 && isConnected) {
             // Surface-seeking Holdfast pulls drifting kelp spores toward nearby rock walls
@@ -2461,12 +2954,12 @@ export class ParticleEngine {
         if (org === 0 && rRole === ROLE_NUTRIENT) {
           this.detachedTimer[i] += clampedDt;
           let dissolveAge = Infinity;
-          if (popLoad > 1.02) {
-            dissolveAge = 5.0;
-          } else if (popLoad > 0.85) {
-            dissolveAge = clamp(42 - (popLoad - 0.85) * 180, 5.0, 42.0);
-          } else if (this.lastFreeNutrientCount > Math.round(320 * nutRich)) {
-            dissolveAge = 32.0;
+          if (popLoad > 1.05) {
+            dissolveAge = 18.0;
+          } else if (popLoad > 0.90) {
+            dissolveAge = clamp(80 - (popLoad - 0.90) * 400, 18.0, 80.0);
+          } else if (this.lastFreeNutrientCount > Math.round(450 * nutRich)) {
+            dissolveAge = 95.0;
           }
           if (this.detachedTimer[i] >= dissolveAge) {
             pendingRemove[i] = 1;
@@ -2504,16 +2997,52 @@ export class ParticleEngine {
           const metabMul = slot > 0 ? this.orgMetabMul[slot] : 1.0;
           const isAnchoredOrg = slot > 0 && this.orgAnchoredCount[slot] > 0;
           const crowdScale = neighborCount[i] > 18 ? 18 / neighborCount[i] : 1.0;
-          energy[i] -= 0.006 * metabMul * metabTempMul * crowdMetabMul * (isAnchoredOrg ? 0.75 : 1.0) * clampedDt;
+          const symMask = slot > 0 ? this.orgSymbiontMask[slot] : 0;
+          const hasVac =
+            slot > 0 &&
+            this.orgHasVacuole[slot] !== 0 &&
+            isRoleFunctionalForOrganism(ROLE_VACUOLE, rRace, symMask);
+          const colBonds = slot > 0 ? this.orgColonyBonds[slot] : 0;
+          const colMetabMul = colBonds >= 2 ? 0.78 : 1.0;
+          const colTipBonus = colBonds === 1 ? 1.15 : 1.0;
+          const specCode = slot > 0 ? this.orgSpec[slot] : 0;
+          const coldBoost =
+            specCode === 8 && temp < 22 ? clamp(1.0 + (22 - temp) / 18, 1.0, 1.85) : 1.0;
+          const vacMetabMul = hasVac ? 0.85 : 1.0;
+          const isUprootedFlora =
+            slot > 0 &&
+            this.orgHasAnchor[slot] !== 0 &&
+            !isAnchoredOrg &&
+            (rRace === RACE_PLANT || rRace === RACE_FUNGI) &&
+            (this.orgLaunchedSpore[slot] === 0 || this.orgAge[slot] >= 4.0);
+          const anchorMetabMul = isAnchoredOrg ? 0.75 : isUprootedFlora ? 1.22 : 1.0;
+          const uprootYieldMul = isUprootedFlora ? 0.78 : 1.0;
+          energy[i] -=
+            0.006 *
+            metabMul *
+            metabTempMul *
+            crowdMetabMul *
+            colMetabMul *
+            vacMetabMul *
+            anchorMetabMul *
+            clampedDt;
           if (slot > 0 && this.orgAge[slot] > maxLifespan) {
             energy[i] -= ((this.orgAge[slot] - maxLifespan) / 60) * 0.018 * clampedDt;
           }
 
-          if (heatStressBase > 0) {
-            const raceHeatMul = rRace === RACE_ARCHAEA ? (temp > 70 ? 0.5 : 0) : 1.0;
-            if (raceHeatMul > 0) {
-              const armorHeatMul = rRole === ROLE_ARMOR ? 0.5 : 1.0;
-              energy[i] -= heatStressBase * raceHeatMul * armorHeatMul * clampedDt;
+          const orgOptT = slot > 0 ? this.orgOptTemp[slot] : 25;
+          const orgToxR = slot > 0 ? this.orgToxResist[slot] : 0.08;
+          const tempDiff = Math.abs(temp - orgOptT);
+          const coldAdapted =
+            temp < 15 && orgOptT <= temp + 10
+              ? clamp(1.0 - Math.max(0, orgOptT - temp) / 14, 0, 1)
+              : 0;
+
+          if (tempDiff > 18) {
+            const isArchaeaHotImmune = rRace === RACE_ARCHAEA && temp > orgOptT && temp <= 70;
+            if (!isArchaeaHotImmune) {
+              const armorThermMul = rRole === ROLE_ARMOR ? 0.5 : 1.0;
+              energy[i] -= ((tempDiff - 18) / 22) * 0.018 * armorThermMul * clampedDt;
             }
           }
 
@@ -2523,27 +3052,62 @@ export class ParticleEngine {
           }
 
           if (tox > 0) {
-            const toxResist =
-              rRole === ROLE_ARMOR
-                ? 0.25
-                : rRace === RACE_ARCHAEA || rRace === RACE_FUNGI
-                  ? 0.45
-                  : 1.0;
-            energy[i] -= tox * 0.032 * toxResist * clampedDt;
+            if (slot > 0 && this.orgSpec[slot] === 6) {
+              // Acidophile/Halophile thrives on toxicity instead of taking damage
+              if (rRole === ROLE_CHEMOSYNTH || rRole === ROLE_CORE) {
+                energy[i] = Math.min(2.0, energy[i] + 0.14 * tox * clampedDt);
+              }
+            } else {
+              const geneToxMul = clamp(1.0 - orgToxR, 0.10, 1.0);
+              const armorToxMul = rRole === ROLE_ARMOR ? 0.35 : 1.0;
+              const raceToxMul = rRace === RACE_ARCHAEA || rRace === RACE_FUNGI ? 0.78 : 1.0;
+              energy[i] -= tox * 0.034 * geneToxMul * armorToxMul * raceToxMul * clampedDt;
+            }
           }
 
           const localCrowd = neighborCount[i] > 14 ? (14 / neighborCount[i]) * Math.sqrt(14 / neighborCount[i]) : 1.0;
-          if (rRole === ROLE_CHLOROPLAST && isRoleFunctionalForRace(ROLE_CHLOROPLAST, rRace)) {
+          const rShare = rRace < RACE_COUNT ? this.raceShare[rRace] : 0;
+          const nicheFactor =
+            this.cachedOrganismCount >= 24 && rShare > 0.55
+              ? clamp(1.0 - (rShare - 0.55) * 1.45, 0.35, 1.0)
+              : 1.0;
+          const depthLightMul = obstaclesEnabled
+            ? clamp(1.28 - this.particleWaterDepth[i] * 0.90, 0.28, 1.28)
+            : 1.0;
+          const symMask2 = symMask;
+          const infectedOrg = slot > 0 && this.orgInfectedStrain[slot] > 0;
+          if (infectedOrg) {
+            energy[i] -= 0.065 * clampedDt;
+          }
+          if (rRole === ROLE_CHLOROPLAST && isRoleFunctionalForOrganism(ROLE_CHLOROPLAST, rRace, symMask2)) {
+            const symEff = isRoleFunctionalForRace(ROLE_CHLOROPLAST, rRace) ? 1.0 : 0.72;
             const lightMul = biomesEnabled ? biomeGrid.lightMul[particleBiomeCell[i]] : 1.0;
-            const anchorPhotoMul = isAnchoredOrg ? 1.45 : 1.0;
-            energy[i] = Math.min(2.0, energy[i] + 0.145 * lightMul * lightExp * coldPhotoMul * anchorPhotoMul * resourceFactor * localCrowd * clampedDt);
-            if (isAnchoredOrg && obstaclesEnabled) {
+            const anchorPhotoMul = isAnchoredOrg ? 1.22 : uprootYieldMul;
+            const effLightExp =
+              specCode === 9 && isAnchoredOrg && lightExp < 0.7
+                ? Math.max(lightExp * 1.18, 0.34)
+                : lightExp;
+            const effColdPhoto = coldPhotoMul + (1.0 - coldPhotoMul) * coldAdapted;
+            energy[i] = Math.min(
+              2.0,
+              energy[i] +
+                0.105 *
+                  symEff *
+                  lightMul *
+                  depthLightMul *
+                  effLightExp *
+                  effColdPhoto *
+                  anchorPhotoMul *
+                  colTipBonus *
+                  resourceFactor *
+                  localCrowd *
+                  nicheFactor *
+                  clampedDt
+            );
+            if (isAnchoredOrg && obstaclesEnabled && this.particleTerrainDist[i] < 105) {
               // Gently unfurl anchored kelp fronds outward away from rock into sunlit currents
-              this.terrainField.sampleInto(posX[i], posY[i], W, H, this.terrainScratch);
-              if (this.terrainScratch[0] < 105) {
-                accX[i] += this.terrainScratch[1] * 55;
-                accY[i] += this.terrainScratch[2] * 55;
-              }
+              accX[i] += this.particleTerrainNx[i] * 55;
+              accY[i] += this.particleTerrainNy[i] * 55;
             }
             if (
               energy[i] > 1.72 &&
@@ -2564,7 +3128,8 @@ export class ParticleEngine {
                 nutType
               );
             }
-          } else if (rRole === ROLE_CHEMOSYNTH && isRoleFunctionalForRace(ROLE_CHEMOSYNTH, rRace)) {
+          } else if (rRole === ROLE_CHEMOSYNTH && isRoleFunctionalForOrganism(ROLE_CHEMOSYNTH, rRace, symMask2)) {
+            const symEff = isRoleFunctionalForRace(ROLE_CHEMOSYNTH, rRace) ? 1.0 : 0.72;
             // Archaea specialize strongly in Thermal Vents & drop off sharply in Shallows/Currents
             let heatMul = 0.95;
             if (biomesEnabled) {
@@ -2572,7 +3137,39 @@ export class ParticleEngine {
               heatMul = bId === BIOME_VENT ? 1.65 : bId === BIOME_TRENCH ? 0.62 : bId === BIOME_SHALLOWS ? 0.25 : 0.38;
             }
             const anchorChemoMul = isAnchoredOrg ? 1.30 : 1.0;
-            energy[i] = Math.min(2.0, energy[i] + 0.105 * heatMul * chemoTempMul * anchorChemoMul * resourceFactor * localCrowd * clampedDt);
+            energy[i] = Math.min(
+              2.0,
+              energy[i] +
+                0.105 *
+                  symEff *
+                  heatMul *
+                  chemoTempMul *
+                  coldBoost *
+                  anchorChemoMul *
+                  colTipBonus *
+                  resourceFactor *
+                  localCrowd *
+                  nicheFactor *
+                  clampedDt
+            );
+            // Acidophile bonus mineral yield near vents/caves
+            if (specCode === 6 && (!biomesEnabled || particleBiome[i] === BIOME_VENT || this.particleTerrainDist[i] < 100)) {
+              energy[i] = Math.min(2.0, energy[i] + 0.035 * nutRich * clampedDt);
+            }
+            // Abyssal Methanogen dark deep-water methanogenesis (even without vents)
+            if (specCode === 7 && this.particleWaterDepth[i] > 0.45) {
+              energy[i] = Math.min(
+                2.0,
+                energy[i] +
+                  0.085 *
+                    this.particleWaterDepth[i] *
+                    nutRich *
+                    resourceFactor *
+                    localCrowd *
+                    nicheFactor *
+                    clampedDt
+              );
+            }
             if (
               energy[i] > 1.72 &&
               neighborCount[i] <= 14 &&
@@ -2592,15 +3189,21 @@ export class ParticleEngine {
                 nutType
               );
             }
-          } else if (rRole === ROLE_HYPHA && isRoleFunctionalForRace(ROLE_HYPHA, rRace)) {
+          } else if (rRole === ROLE_HYPHA && isRoleFunctionalForOrganism(ROLE_HYPHA, rRace, symMask)) {
+            const symEff = isRoleFunctionalForRace(ROLE_HYPHA, rRace) ? 1.0 : 0.72;
             if (isAnchoredOrg) {
               // Fungi anchored on cave walls feed on dark mineral biofilms even without sunlight
-              energy[i] = Math.min(2.0, energy[i] + 0.095 * nutRich * resourceFactor * localCrowd * clampedDt);
-            } else if (biomesEnabled && biomeGrid.lightMul[particleBiomeCell[i]] < 0.65) {
-              // Unanchored Fungi gently absorb suspended organic matter in dark trenches & caves
-              energy[i] = Math.min(2.0, energy[i] + 0.045 * nutRich * resourceFactor * localCrowd * clampedDt);
+              energy[i] = Math.min(2.0, energy[i] + 0.115 * symEff * colTipBonus * nutRich * resourceFactor * localCrowd * nicheFactor * clampedDt);
+            } else {
+              // Depth-scaled marine-snow absorption across mid & deep waters (penalized if root-bearing fungus is uprooted)
+              const depthDetritus = obstaclesEnabled
+                ? 0.35 + 0.95 * this.particleWaterDepth[i]
+                : biomesEnabled && biomeGrid.lightMul[particleBiomeCell[i]] < 0.65
+                  ? 1.0
+                  : 0.45;
+              energy[i] = Math.min(2.0, energy[i] + 0.064 * symEff * colTipBonus * uprootYieldMul * depthDetritus * nutRich * resourceFactor * localCrowd * nicheFactor * clampedDt);
             }
-          } else if (rRole === ROLE_TOXIN && isRoleFunctionalForRace(ROLE_TOXIN, rRace)) {
+          } else if (rRole === ROLE_TOXIN && isRoleFunctionalForOrganism(ROLE_TOXIN, rRace, symMask)) {
             // Bacteria toxin flagellum adds subtle extra propulsion surge when hunting
             if (slot > 0 && this.orgAiState[slot] === AI_HUNTING && energy[i] > 0.15) {
               accX[i] += this.orgHeadingX[slot] * 240;
@@ -2617,12 +3220,24 @@ export class ParticleEngine {
             }
           } else if (rRole === ROLE_MUSCLE && energy[i] > 0.08) {
             const preyDrive = slot > 0 ? clamp(this.orgBrainPrey[slot], 0, 1.5) : 0;
+            const hasSyn =
+              slot > 0 &&
+              this.orgHasSynapse[slot] !== 0 &&
+              isRoleFunctionalForOrganism(ROLE_SYNAPSE, rRace, symMask);
+            const effThrustTemp = thrustTempMul + (1.0 - thrustTempMul) * coldAdapted;
             const baseThrust =
               (650 + preyDrive * 180) *
               (slot > 0 ? this.orgThrustMul[slot] : 1.0) *
-              thrustTempMul;
+              effThrustTemp *
+              coldBoost;
             if (slot > 0) {
+              const spec = this.orgSpec[slot];
+              if (spec === 2 && posZ[i] < 0.78 * D) {
+                accZ[i] += 220;
+              }
               const state = this.orgAiState[slot];
+              const slimeBoost = spec === 3 && colBonds > 0 ? 1.35 : 1.0;
+              const synBoost = hasSyn && (state === AI_HUNTING || state === AI_FLEEING) ? 1.18 : 1.0;
               const stateMul =
                 state === AI_HUNTING && this.orgLunge[slot] !== 0
                   ? 1.72
@@ -2634,8 +3249,9 @@ export class ParticleEngine {
               const hx = this.orgHeadingX[slot];
               const hy = this.orgHeadingY[slot];
               const hz = this.orgHeadingZ[slot];
-              const thrust = baseThrust * stateMul;
-              const wagAmp = 0.24 + clamp((this.orgElongation[slot] - 1.1) * 0.24, 0, 0.42);
+              const thrust = baseThrust * stateMul * slimeBoost * synBoost;
+              const wagDamp = colBonds >= 2 ? 0.45 : 1.0;
+              const wagAmp = (0.24 + clamp((this.orgElongation[slot] - 1.1) * 0.24, 0, 0.42)) * wagDamp;
               const wag = Math.sin(this.orgPhase[slot] + seed[i] * 6.283185) * wagAmp * thrust;
               accX[i] += hx * thrust - hy * wag;
               accY[i] += hy * thrust + hx * wag;
@@ -2645,38 +3261,67 @@ export class ParticleEngine {
               accX[i] += Math.cos(heading) * baseThrust * 0.72;
               accY[i] += Math.sin(heading) * baseThrust * 0.72;
             }
-            energy[i] -= 0.016 * metabMul * metabTempMul * clampedDt;
+            energy[i] -= 0.012 * metabMul * metabTempMul * (hasSyn ? 0.82 : 1.0) * clampedDt;
           } else if (rRole === ROLE_CORE) {
             if (this.reproCooldown[i] > 0) {
               this.reproCooldown[i] -= clampedDt * reproTempMul;
             }
-            const budThresh = slot > 0 ? this.orgBudThresh[slot] : 1.35;
-            // Contact inhibition & carrying-capacity gate pause budding before the world overfloods
+            const budThresh = (slot > 0 ? this.orgBudThresh[slot] : 1.35) + popBudPenalty;
+            // Contact inhibition, viral suppression & density-gated carrying capacity pause budding
             if (
               energy[i] >= budThresh &&
               neighborCount[i] <= 34 &&
               this.reproCooldown[i] <= 0 &&
               slot > 0 &&
+              this.orgInfectedStrain[slot] === 0 &&
               this.pendingBudCount < MAX_PENDING_BUDS &&
-              this.activeCount + shedNutrientCount < Math.min(MAX_PARTICLES - 30, cap - 12) &&
+              this.activeCount + shedNutrientCount < Math.min(MAX_PARTICLES - 30, Math.round(cap * 0.98)) &&
               this.activeBondCount < MAX_BONDS - 60
             ) {
               const orgDots = this.orgDotCount[slot];
               const budCost = clamp(0.68 + orgDots * 0.02, 0.75, 1.05);
               energy[i] -= budCost;
-              this.reproCooldown[i] = 12.0;
+              this.reproCooldown[i] = 12.0 + clamp((popLoad - 0.70) / 0.28, 0, 1) * 10.0;
               const isAnchoredKelp =
                 this.orgHasAnchor[slot] !== 0 &&
                 this.orgAnchoredCount[slot] > 0 &&
                 obstaclesEnabled;
+              const orgIdSelf = organismId[i];
+              let openLinkIdx = -1;
+              if (this.orgHasLink[slot] !== 0) {
+                const lo = Math.max(0, i - 24);
+                const hi = Math.min(n - 1, i + 24);
+                for (let k = lo; k <= hi; k++) {
+                  if (organismId[k] === orgIdSelf && role[k] === ROLE_LINK && this.particleColonyBonds[k] === 0) {
+                    openLinkIdx = k;
+                    break;
+                  }
+                }
+                if (openLinkIdx < 0) {
+                  for (let k = 0; k < n; k++) {
+                    if (organismId[k] === orgIdSelf && role[k] === ROLE_LINK && this.particleColonyBonds[k] === 0) {
+                      openLinkIdx = k;
+                      break;
+                    }
+                  }
+                }
+              }
+              const curColSize = Math.max(1, this.orgColonySize[slot]);
+              const maxColSize = Math.max(2, this.orgColonyMaxSize[slot] || 5);
+              const pat = this.orgColonyPattern[slot] || 1;
+              const growChance = pat === 3 ? 0.94 : 0.80;
               const isColonialBud =
                 this.orgHasLink[slot] !== 0 &&
-                neighborCount[i] <= 22 &&
-                Math.random() < 0.55;
+                openLinkIdx >= 0 &&
+                curColSize < maxColSize &&
+                neighborCount[openLinkIdx] <= 24 &&
+                Math.random() < growChance;
               const dirZ = (Math.random() - 0.5) * 0.4;
               const bi = this.pendingBudCount++;
               this.budParentSlot[bi] = slot;
               this.budIsColonial[bi] = isColonialBud ? 1 : 0;
+              this.budParentLinkIdx[bi] = isColonialBud ? openLinkIdx : -1;
+              this.budLinkPolarity[bi] = 0;
               this.budMateSlot[bi] = this.orgMateSlot[slot];
 
               let wantRunner = false;
@@ -2706,25 +3351,62 @@ export class ParticleEngine {
                 wantRunner = nearby < 8;
               }
 
-              if (isColonialBud) {
-                // Colonial branch bud grows close beside parent so Link ports can lock into coral/reefs
-                let colAng = Math.random() * Math.PI * 2;
-                if (obstaclesEnabled) {
-                  this.terrainField.sampleInto(posX[i], posY[i], W, H, this.terrainScratch);
-                  if (this.terrainScratch[0] < 120) {
-                    colAng = Math.atan2(this.terrainScratch[2], this.terrainScratch[1]) + (Math.random() - 0.5) * 1.8;
+              if (isColonialBud && openLinkIdx >= 0) {
+                // Budding in place: align daughter onto the parent's open Link socket following colony pattern
+                const invD = 1 / Math.max(1, orgDots);
+                const pCx = this.orgCenterX[slot] * invD;
+                const pCy = this.orgCenterY[slot] * invD;
+                const sx = posX[openLinkIdx] - pCx;
+                const sy = posY[openLinkIdx] - pCy;
+                const sockAng = Math.hypot(sx, sy) > 1e-2 ? Math.atan2(sy, sx) : Math.random() * Math.PI * 2;
+                let placeAng = sockAng;
+                let childHead = sockAng;
+                let placeDist = 44;
+                if (this.orgSpec[slot] === 9 && isAnchoredKelp && obstaclesEnabled) {
+                  // Creeping Rock Moss hugs curved rock walls tangentially along its open lateral Link
+                  const spot = this.terrainScratch;
+                  const stepNx = clamp((posX[openLinkIdx] + Math.cos(sockAng) * 48) / Math.max(1, W), 0.02, 0.98);
+                  const stepNy = clamp((posY[openLinkIdx] + Math.sin(sockAng) * 48) / Math.max(1, H), 0.02, 0.98);
+                  this.terrainField.findSurfaceAnchorSpot(stepNx, stepNy, W, H, spot);
+                  const wallAng = spot[2];
+                  this.budIsRunner[bi] = 0;
+                  this.budHeading[bi] = wallAng;
+                  this.budX[bi] = spot[0] + Math.cos(wallAng) * 24;
+                  this.budY[bi] = spot[1] + Math.sin(wallAng) * 24;
+                  this.budZ[bi] = clamp(posZ[openLinkIdx], 0.14 * D, 0.86 * D);
+                  this.budDirX[bi] = Math.cos(wallAng);
+                  this.budDirY[bi] = Math.sin(wallAng);
+                  this.budDirZ[bi] = 0;
+                } else {
+                  if (pat === 2) {
+                    // Branching coral / mycelium / hydra fork
+                    const fork = (curColSize % 2 === 0 ? 1 : -1) * 0.36;
+                    placeAng = sockAng + fork;
+                    childHead = placeAng;
+                  } else if (pat === 3) {
+                    // Polarity-matched hollow ring wedge (CCW <-> CW sockets only, zero wrong-side S-bends)
+                    const hx = this.orgHeadingX[slot];
+                    const hy = this.orgHeadingY[slot];
+                    const parentAng = hx * hx + hy * hy > 1e-4 ? Math.atan2(hy, hx) : 0;
+                    const cross = Math.cos(parentAng) * sy - Math.sin(parentAng) * sx;
+                    const side = cross >= 0 ? 1 : -1;
+                    this.budLinkPolarity[bi] = side;
+                    const stepAng = (Math.PI * 2) / Math.max(4, maxColSize);
+                    childHead = parentAng + side * stepAng;
+                    placeAng = parentAng + side * (Math.PI * 0.5 + stepAng * 0.5);
+                    placeDist = 38;
                   }
+                  const dirX = Math.cos(placeAng);
+                  const dirY = Math.sin(placeAng);
+                  this.budIsRunner[bi] = 0;
+                  this.budHeading[bi] = childHead;
+                  this.budX[bi] = posX[openLinkIdx] + dirX * placeDist;
+                  this.budY[bi] = posY[openLinkIdx] + dirY * placeDist;
+                  this.budZ[bi] = clamp(posZ[openLinkIdx], 0.14 * D, 0.86 * D);
+                  this.budDirX[bi] = dirX;
+                  this.budDirY[bi] = dirY;
+                  this.budDirZ[bi] = 0;
                 }
-                const dirX = Math.cos(colAng);
-                const dirY = Math.sin(colAng);
-                this.budIsRunner[bi] = 0;
-                this.budHeading[bi] = colAng;
-                this.budX[bi] = posX[i] + dirX * 70;
-                this.budY[bi] = posY[i] + dirY * 70;
-                this.budZ[bi] = clamp(posZ[i] + dirZ * 14, 0.14 * D, 0.86 * D);
-                this.budDirX[bi] = dirX;
-                this.budDirY[bi] = dirY;
-                this.budDirZ[bi] = dirZ;
               } else if (wantRunner) {
                 // 35% Local Runner Offshoot: plant beside parent along uncrowded rock face
                 this.budIsRunner[bi] = 1;
@@ -2784,13 +3466,17 @@ export class ParticleEngine {
           }
 
           if (energy[i] <= 0) {
+            const wasDiatom = slot > 0 && this.orgSpec[slot] === 5;
             organismId[i] = 0;
             role[i] = ROLE_NUTRIENT;
             this.particleArchCode[i] = ARCH_NONE;
             this.particleOrgSlot[i] = 0;
             this.coreConnected[i] = 0;
             this.detachedTimer[i] = 0;
-            energy[i] = 0.45;
+            energy[i] = wasDiatom ? 0.78 : 0.45;
+            if (wasDiatom) {
+              velZ[i] -= 45;
+            }
             if (nutType >= 0) {
               type[i] = nutType;
             }
@@ -2888,13 +3574,20 @@ export class ParticleEngine {
         }
       }
 
-      if (obstaclesEnabled && this.particleAnchored[i] === 0) {
-        this.terrainField.sampleInto(x, y, W, H, this.terrainScratch);
-        if (this.terrainScratch[0] < 16) {
-          const push = ((16 - this.terrainScratch[0]) / 16) * 420;
-          ax += this.terrainScratch[1] * push;
-          ay += this.terrainScratch[2] * push;
+      if (obstaclesEnabled && biomesEnabled) {
+        const wd = this.particleWaterDepth[i];
+        if (wd < 0.55) {
+          const floorZ = ((0.55 - wd) / 0.55) * 0.46 * D;
+          if (z < floorZ) {
+            az += kz * 0.55 * ((floorZ - z) / Math.max(12, floorZ));
+          }
         }
+      }
+
+      if (obstaclesEnabled && this.particleAnchored[i] === 0 && this.particleTerrainDist[i] < 16) {
+        const push = ((16 - this.particleTerrainDist[i]) / 16) * 420;
+        ax += this.particleTerrainNx[i] * push;
+        ay += this.particleTerrainNy[i] * push;
       }
 
       const mu = biomesEnabled ? this.muByBiome[particleBiome[i]] : baseMu;
@@ -2906,7 +3599,7 @@ export class ParticleEngine {
       y += vy * clampedDt;
       z += vz * clampedDt;
 
-      if (obstaclesEnabled) {
+      if (obstaclesEnabled && this.particleTerrainDist[i] < 48) {
         this.terrainField.sampleInto(x, y, W, H, this.terrainScratch);
         if (this.terrainScratch[0] < 7) {
           const nx = this.terrainScratch[1];
@@ -2967,27 +3660,36 @@ export class ParticleEngine {
     }
 
     if (bioEnabled) {
-      // Active over-cap homeostasis: dissolve excess free nutrients & heighten competition
+      // Non-destructive carrying-capacity homeostasis: recycle nutrients first, age oldest cells,
+      // and only apply proportional overflow drain when well above cap (e.g. user lowers slider).
       this.homeostasisTimer += clampedDt;
       if (this.homeostasisTimer >= 0.45) {
         this.homeostasisTimer = 0;
         this.lastFreeNutrientCount = freeNutrientCount;
-        if (this.activeCount > cap * 1.03) {
-          let toCull = Math.min(90, this.activeCount - cap);
-          const allowFresh = this.activeCount > cap * 1.10;
+        if (this.activeCount > cap * 1.01) {
+          let toCull = Math.min(110, this.activeCount - cap);
+          const allowFresh = this.activeCount > cap * 1.08;
           for (let i = 0; i < integrateCount && toCull > 0; i++) {
             if (
               organismId[i] === 0 &&
               role[i] === ROLE_NUTRIENT &&
               pendingRemove[i] === 0 &&
-              (allowFresh || this.detachedTimer[i] > 1.5)
+              (allowFresh || this.detachedTimer[i] > 12.0)
             ) {
               pendingRemove[i] = 1;
               toCull--;
             }
           }
+        }
+        if (this.activeCount > cap * 1.03) {
+          const hi = this.highestOrgSlot;
+          for (let s = 1; s <= hi; s++) {
+            if (this.orgUsed[s] !== 0) this.orgAge[s] += 12.0;
+          }
+        }
+        if (this.activeCount > cap * 1.08) {
           const excessRatio = clamp((this.activeCount - cap) / Math.max(200, cap * 0.5), 0.1, 2.0);
-          const drain = 0.28 * excessRatio;
+          const drain = 0.26 * excessRatio;
           for (let i = 0; i < integrateCount; i++) {
             if (organismId[i] > 0 && pendingRemove[i] === 0) {
               energy[i] -= drain;
@@ -3017,17 +3719,19 @@ export class ParticleEngine {
         const dz = this.budDirZ[b];
         const isRunner = this.budIsRunner[b] !== 0;
         const isColonial = this.budIsColonial[b] !== 0;
+        const parentLinkIdx = isColonial ? this.budParentLinkIdx[b] : -1;
         const isAnchoredSpore =
           !isRunner &&
           !isColonial &&
           this.orgHasAnchor[parentSlot] !== 0 &&
           this.orgAnchoredCount[parentSlot] > 0;
-        const launchSpeed = isRunner ? 30 : isColonial ? 35 : isAnchoredSpore ? 580 : 620;
+        const launchSpeed = isRunner ? 30 : isColonial ? 0 : isAnchoredSpore ? 580 : 620;
         const headingAngle = this.budHeading[b];
         const parentOrgId = this.orgIdBySlot[parentSlot];
         const templateGenome = this.extractLiveParentGenome(parentSlot, parentOrgId, parentGenome);
         const mateSlot = this.budMateSlot[b];
         const mateGenome =
+          !isColonial &&
           mateSlot > 0 &&
           this.orgUsed[mateSlot] !== 0 &&
           this.orgRace[mateSlot] === parentGenome.race
@@ -3045,26 +3749,38 @@ export class ParticleEngine {
               : makeSpeciatedName(childGenome);
           }
         } else {
-          childGenome = mutateGenome(templateGenome, effectiveMutRate);
-          // Speciation: assign a new lineage & descriptive name when phenotype shifts or every 5 cumulative mutations
-          if (
+          childGenome = mutateGenome(templateGenome, isColonial ? effectiveMutRate * 0.35 : effectiveMutRate);
+          if (isColonial) {
+            // Preserve clonal lineage & pattern across cells budding in place within the same multicellular body
+            childGenome.lineageId = parentGenome.lineageId;
+          } else if (
             childGenome.mutationCount > 0 &&
             (classifyGenomePhenotype(childGenome) !== classifyGenomePhenotype(parentGenome) ||
               Math.floor(childGenome.mutationCount / 5) > Math.floor(parentGenome.mutationCount / 5))
           ) {
+            // Speciation: assign a new lineage & descriptive name when phenotype shifts or every 5 cumulative mutations
             childGenome.lineageId = this.nextLineageId++;
             childGenome.name = parentGenome.isCustom
               ? `${parentGenome.name} · II`
               : makeSpeciatedName(childGenome);
           }
         }
+        const initVx =
+          isColonial && parentLinkIdx >= 0 && parentLinkIdx < this.activeCount
+            ? velX[parentLinkIdx]
+            : dx * launchSpeed;
+        const initVy =
+          isColonial && parentLinkIdx >= 0 && parentLinkIdx < this.activeCount
+            ? velY[parentLinkIdx]
+            : dy * launchSpeed;
+        const childBaseIdx = this.activeCount;
         const childOrg = this.spawnGenome(
           childGenome,
           this.budX[b],
           this.budY[b],
           this.budZ[b],
-          dx * launchSpeed,
-          dy * launchSpeed,
+          initVx,
+          initVy,
           isRunner || isColonial ? 0 : dz * 160,
           headingAngle,
           parentOrgId,
@@ -3073,6 +3789,123 @@ export class ParticleEngine {
         );
         if (childOrg > 0 && this.orgUsed[parentSlot] !== 0) {
           this.orgOffspring[parentSlot]++;
+          const childEndIdx = this.activeCount;
+          let childSlot = 0;
+          if (childEndIdx > childBaseIdx) {
+            childSlot = this.particleOrgSlot[childBaseIdx];
+          }
+          // Immediate socket weld for in-place multicellular budding (opposite polarity for rings)
+          if (
+            isColonial &&
+            parentLinkIdx >= 0 &&
+            parentLinkIdx < childBaseIdx &&
+            this.buffers.organismId[parentLinkIdx] === parentOrgId &&
+            this.buffers.role[parentLinkIdx] === ROLE_LINK &&
+            this.particleColonyBonds[parentLinkIdx] === 0 &&
+            this.activeBondCount < MAX_BONDS
+          ) {
+            const budPol = this.budLinkPolarity[b];
+            const isRingBud = this.orgColonyPattern[parentSlot] === 3 && budPol !== 0;
+            const cHx = Math.cos(headingAngle);
+            const cHy = Math.sin(headingAngle);
+            let cCx = 0;
+            let cCy = 0;
+            const cCount = Math.max(1, childEndIdx - childBaseIdx);
+            for (let k = childBaseIdx; k < childEndIdx; k++) {
+              cCx += posX[k];
+              cCy += posY[k];
+            }
+            cCx /= cCount;
+            cCy /= cCount;
+
+            const pLx = posX[parentLinkIdx];
+            const pLy = posY[parentLinkIdx];
+            let bestChildLink = -1;
+            let bestD2 = Infinity;
+            for (let k = childBaseIdx; k < childEndIdx; k++) {
+              if (this.buffers.role[k] === ROLE_LINK && this.particleColonyBonds[k] === 0) {
+                if (isRingBud) {
+                  const cCross = cHx * (posY[k] - cCy) - cHy * (posX[k] - cCx);
+                  if (cCross * budPol >= 0) continue; // require opposite polarity socket
+                }
+                const ldx = posX[k] - pLx;
+                const ldy = posY[k] - pLy;
+                const d2 = ldx * ldx + ldy * ldy;
+                if (d2 < bestD2) {
+                  bestD2 = d2;
+                  bestChildLink = k;
+                }
+              }
+            }
+            if (bestChildLink >= 0 && this.addBondInternal(parentLinkIdx, bestChildLink, 28, 360)) {
+              this.particleColonyBonds[parentLinkIdx] = 1;
+              this.particleColonyBonds[bestChildLink] = 1;
+              if (this.orgColonyBonds[parentSlot] < 255) this.orgColonyBonds[parentSlot]++;
+              if (childSlot > 0 && this.orgColonyBonds[childSlot] < 255) this.orgColonyBonds[childSlot]++;
+              const newSize = Math.min(255, Math.max(1, this.orgColonySize[parentSlot]) + 1);
+              const rootSlot = this.orgColonyRoot[parentSlot] || parentSlot;
+              this.orgColonySize[parentSlot] = newSize;
+              if (childSlot > 0) {
+                this.orgColonySize[childSlot] = newSize;
+                this.orgColonyRoot[childSlot] = rootSlot;
+              }
+              this.coreConnectivityDirty = true;
+
+              // Auto-close completed/near-complete ring onto opposite-polarity open tip
+              const maxSz = Math.max(4, this.orgColonyMaxSize[parentSlot] || 5);
+              if (isRingBud && newSize >= maxSz - 1 && this.activeBondCount < MAX_BONDS) {
+                let childOtherLink = -1;
+                for (let k = childBaseIdx; k < childEndIdx; k++) {
+                  if (k !== bestChildLink && this.buffers.role[k] === ROLE_LINK && this.particleColonyBonds[k] === 0) {
+                    childOtherLink = k;
+                    break;
+                  }
+                }
+                if (childOtherLink >= 0) {
+                  const ox = posX[childOtherLink];
+                  const oy = posY[childOtherLink];
+                  let bestTip = -1;
+                  let tipBestD2 = 120 * 120;
+                  for (let k = 0; k < childBaseIdx; k++) {
+                    if (this.buffers.role[k] !== ROLE_LINK || this.particleColonyBonds[k] !== 0) continue;
+                    const sK = this.particleOrgSlot[k];
+                    if (sK <= 0 || sK === parentSlot || sK === childSlot) continue;
+                    if ((this.orgColonyRoot[sK] || sK) !== rootSlot) continue;
+                    const dK = Math.max(1, this.orgDotCount[sK]);
+                    const kCx = this.orgCenterX[sK] / dK;
+                    const kCy = this.orgCenterY[sK] / dK;
+                    const kCross = this.orgHeadingX[sK] * (posY[k] - kCy) - this.orgHeadingY[sK] * (posX[k] - kCx);
+                    if (kCross * budPol <= 0) continue; // tip must have opposite polarity to childOtherLink
+                    const tdx = posX[k] - ox;
+                    const tdy = posY[k] - oy;
+                    const td2 = tdx * tdx + tdy * tdy;
+                    if (td2 < tipBestD2) {
+                      tipBestD2 = td2;
+                      bestTip = k;
+                    }
+                  }
+                  if (bestTip >= 0 && this.addBondInternal(childOtherLink, bestTip, 28, 340)) {
+                    this.particleColonyBonds[childOtherLink] = 1;
+                    this.particleColonyBonds[bestTip] = 1;
+                    const tipSlot = this.particleOrgSlot[bestTip];
+                    if (childSlot > 0 && this.orgColonyBonds[childSlot] < 255) this.orgColonyBonds[childSlot]++;
+                    if (tipSlot > 0 && this.orgColonyBonds[tipSlot] < 255) this.orgColonyBonds[tipSlot]++;
+                  }
+                }
+              }
+            }
+          }
+          const imm = this.orgImmuneStrain[parentSlot];
+          const pro = this.orgProphageStrain[parentSlot];
+          const proRace = this.orgProphageTargetRace[parentSlot];
+          if (childSlot > 0 && (imm > 0 || pro > 0)) {
+            if (imm > 0) this.orgImmuneStrain[childSlot] = imm;
+            // 92% vertical transmission of dormant temperate prophage to daughters
+            if (pro > 0 && Math.random() < 0.92) {
+              this.orgProphageStrain[childSlot] = pro;
+              this.orgProphageTargetRace[childSlot] = proRace;
+            }
+          }
           if (!isRunner && !isColonial && parentOrgId > 0) {
             const pOrgIds = this.buffers.organismId;
             for (let k = 0; k < this.activeCount; k++) {
@@ -3086,23 +3919,35 @@ export class ParticleEngine {
       }
       this.pendingBudCount = 0;
 
-      // Thermal Vent upwelling
+      // Thermal Vent & Tidal Gate upwelling
       if (biomesEnabled && nutType >= 0) {
         this.ventTimer += clampedDt;
         if (this.ventTimer >= 3.2) {
           this.ventTimer = 0;
+          const zones = getBiomeZonesForMap(this.activeMapId);
           const ventBatch = Math.round(5 * nutRich * resourceFactor);
-          if (ventBatch > 0 && this.activeCount < Math.min(MAX_PARTICLES - 120, cap * 0.90)) {
-            for (let zIdx = 0; zIdx < BIOME_ZONE_COUNT; zIdx++) {
-              const z = BIOME_ZONE_SEEDS[zIdx];
-              if (z.biomeId !== BIOME_VENT) continue;
-              this.spawnOrganism(
-                'nutrient-cloud',
-                z.nx * W,
-                z.ny * H,
-                (0.25 + Math.random() * 0.5) * D,
-                ventBatch
-              );
+          const tidalBatch =
+            this.activeMapId === 'tidal-atoll' ? Math.round(3 * nutRich * resourceFactor) : 0;
+          if (this.activeCount < Math.min(MAX_PARTICLES - 120, cap * 0.90)) {
+            for (let zIdx = 0; zIdx < zones.length; zIdx++) {
+              const z = zones[zIdx];
+              if (z.biomeId === BIOME_VENT && ventBatch > 0) {
+                this.spawnOrganism(
+                  'nutrient-cloud',
+                  z.nx * W,
+                  z.ny * H,
+                  (0.25 + Math.random() * 0.5) * D,
+                  ventBatch
+                );
+              } else if (z.biomeId === BIOME_CURRENT && tidalBatch > 0) {
+                this.spawnOrganism(
+                  'nutrient-cloud',
+                  z.nx * W,
+                  z.ny * H,
+                  (0.25 + Math.random() * 0.5) * D,
+                  tidalBatch
+                );
+              }
             }
           }
         }
@@ -3128,14 +3973,20 @@ export class ParticleEngine {
           );
         }
         this.recountOrganisms();
-        // Long-run ecological refuge safeguard prevents permanent monocultures over multi-hour runs
+        // Long-run ecological refuge safeguard (only for races included in the current world!)
         if (
           biomesEnabled &&
           nutRich > 0.1 &&
+          this.allowedRefugeMask !== 0 &&
           this.cachedOrganismCount >= 8 &&
           this.activeCount < Math.min(MAX_PARTICLES - 30, cap * 0.92)
         ) {
+          const refugeZones = getBiomeZonesForMap(this.activeMapId);
           for (let r = 0; r < RACE_COUNT; r++) {
+            if ((this.allowedRefugeMask & (1 << r)) === 0) {
+              this.raceExtinctTimer[r] = 0;
+              continue;
+            }
             if (this.raceCounts[r] > 0) {
               this.raceExtinctTimer[r] = 0;
               continue;
@@ -3144,19 +3995,36 @@ export class ParticleEngine {
             if (this.raceExtinctTimer[r] >= 25.0) {
               this.raceExtinctTimer[r] = 0;
               const targetBiome =
-                r === RACE_PLANT ? BIOME_SHALLOWS : r === RACE_ARCHAEA ? BIOME_VENT : r === RACE_BACTERIA ? BIOME_TRENCH : -1;
-              const starterIdx = r === RACE_PLANT ? 0 : r === RACE_ARCHAEA ? 1 : r === RACE_FUNGI ? 2 : 3;
+                r === RACE_PLANT || r === RACE_PROTIST
+                  ? BIOME_SHALLOWS
+                  : r === RACE_ARCHAEA
+                    ? BIOME_VENT
+                    : r === RACE_BACTERIA || r === RACE_ANIMAL
+                      ? BIOME_TRENCH
+                      : -1;
+              const starterIdx =
+                r === RACE_PLANT
+                  ? 0
+                  : r === RACE_ARCHAEA
+                    ? 1
+                    : r === RACE_FUNGI
+                      ? 2
+                      : r === RACE_BACTERIA
+                        ? 3
+                        : r === RACE_PROTIST
+                          ? 8
+                          : 4;
               let sx = (0.2 + Math.random() * 0.6) * W;
               let sy = (0.2 + Math.random() * 0.6) * H;
               if (targetBiome >= 0) {
                 let matchCount = 0;
-                for (let zIdx = 0; zIdx < BIOME_ZONE_COUNT; zIdx++) {
-                  if (BIOME_ZONE_SEEDS[zIdx].biomeId === targetBiome) matchCount++;
+                for (let zIdx = 0; zIdx < refugeZones.length; zIdx++) {
+                  if (refugeZones[zIdx].biomeId === targetBiome) matchCount++;
                 }
                 if (matchCount > 0) {
                   let pick = Math.floor(Math.random() * matchCount);
-                  for (let zIdx = 0; zIdx < BIOME_ZONE_COUNT; zIdx++) {
-                    const z = BIOME_ZONE_SEEDS[zIdx];
+                  for (let zIdx = 0; zIdx < refugeZones.length; zIdx++) {
+                    const z = refugeZones[zIdx];
                     if (z.biomeId !== targetBiome) continue;
                     if (pick-- === 0) {
                       sx = z.nx * W + gaussianJitter() * (z.radius * W * 0.45);
@@ -3177,6 +4045,14 @@ export class ParticleEngine {
         this.histTimer = 0;
         this.recountOrganisms();
         this.recordHistorySample();
+      }
+
+      // Acellular Lytic Phage Virus Update (drift, adsorption, hijacking, immunity & lysis burst)
+      if (this.params.virusesEnabled) {
+        this.stepViruses(clampedDt, W, H, D, isWrap, biomesEnabled, obstaclesEnabled, currentStrength, temp, lightExp, nutType);
+      } else {
+        this.particleInfected.fill(0, 0, this.activeCount);
+        this.cachedInfectedCount = 0;
       }
     }
 
@@ -3316,6 +4192,8 @@ export class ParticleEngine {
     const cosH = hLen > 1e-4 ? hx / hLen : 1;
     const sinH = hLen > 1e-4 ? hy / hLen : 0;
 
+    // Divide out pre-division swelling (orgGrowthScale) so daughter genomes never ratchet larger!
+    const invGrow = 1 / Math.max(1.0, this.orgGrowthScale[parentSlot]);
     const nodes = new Array<OrganismGenome['nodes'][number]>(count);
     for (let k = 0; k < count; k++) {
       const idx = nodeIdx[k];
@@ -3330,13 +4208,13 @@ export class ParticleEngine {
       dx -= cx;
       dy -= cy;
       const dz = posZ[idx] - refZ - cz;
-      // De-rotate by parent heading so daughter inherits live body shape cleanly
-      const lx = dx * cosH + dy * sinH;
-      const ly = -dx * sinH + dy * cosH;
+      // De-rotate by parent heading & undo pre-division swelling
+      const lx = (dx * cosH + dy * sinH) * invGrow;
+      const ly = (-dx * sinH + dy * cosH) * invGrow;
       nodes[k] = {
-        dx: clamp(lx, -90, 90),
-        dy: clamp(ly, -90, 90),
-        dz: clamp(dz, -20, 20),
+        dx: lx,
+        dy: ly,
+        dz: clamp(dz * invGrow, -20, 20),
         role: role[idx],
       };
     }
@@ -3354,6 +4232,55 @@ export class ParticleEngine {
     }
     if (edges.length < 4) return fallback;
 
+    // 2 fast edge-relaxation passes prevent stretched single-dot spikes from inheriting
+    for (let pass = 0; pass < 2; pass++) {
+      for (let ei = 0; ei < edges.length; ei++) {
+        const na = nodes[edges[ei][0]];
+        const nb = nodes[edges[ei][1]];
+        const edx = nb.dx - na.dx;
+        const edy = nb.dy - na.dy;
+        const dist = Math.hypot(edx, edy);
+        if (dist > 54 && dist > 1e-4) {
+          const pull = (dist - 50) * 0.45 / dist;
+          na.dx += edx * pull;
+          na.dy += edy * pull;
+          nb.dx -= edx * pull;
+          nb.dy -= edy * pull;
+        } else if (dist < 18 && dist > 1e-4) {
+          const push = (20 - dist) * 0.4 / dist;
+          na.dx -= edx * push;
+          na.dy -= edy * push;
+          nb.dx += edx * push;
+          nb.dy += edy * push;
+        }
+      }
+    }
+
+    // Re-center and enforce circular body radius cap (<= 64) instead of square ±90 clamp
+    let mx = 0;
+    let my = 0;
+    for (let k = 0; k < count; k++) {
+      mx += nodes[k].dx;
+      my += nodes[k].dy;
+    }
+    mx /= count;
+    my /= count;
+    let maxR = 0;
+    for (let k = 0; k < count; k++) {
+      nodes[k].dx -= mx;
+      nodes[k].dy -= my;
+      const r = Math.hypot(nodes[k].dx, nodes[k].dy);
+      if (r > maxR) maxR = r;
+    }
+    if (maxR > 64) {
+      const sCap = 64 / maxR;
+      for (let k = 0; k < count; k++) {
+        nodes[k].dx *= sCap;
+        nodes[k].dy *= sCap;
+        nodes[k].dz *= sCap;
+      }
+    }
+
     const live: OrganismGenome = {
       id: fallback.id,
       name: fallback.name,
@@ -3362,12 +4289,701 @@ export class ParticleEngine {
       generation: fallback.generation,
       mutationCount: fallback.mutationCount,
       isCustom: fallback.isCustom,
+      specialization: fallback.specialization ?? specNameFromCode(this.orgSpec[parentSlot]),
+      colonyPattern: fallback.colonyPattern ?? colonyPatternFromCode(this.orgColonyPattern[parentSlot]),
+      colonyMaxSize: fallback.colonyMaxSize ?? (this.orgColonyMaxSize[parentSlot] || 5),
+      symbiontMask: this.orgSymbiontMask[parentSlot] ?? fallback.symbiontMask ?? 0,
       nodes,
       edges,
       traits: { ...fallback.traits },
       brain: resolveGenomeBrain(fallback),
     };
     return validateGenome(live).valid ? live : fallback;
+  }
+
+  private tryEndosymbiosis(
+    slotI: number,
+    orgI: number,
+    raceI: number,
+    roleJ: number,
+    x: number,
+    y: number,
+    z: number
+  ): boolean {
+    if (slotI <= 0 || orgI <= 0) return false;
+    const bit = getExclusiveRoleBit(roleJ);
+    if (bit === 0) return false;
+    if (ROLE_NATIVE_RACE[roleJ] === raceI) return false;
+    const currentMask = this.orgSymbiontMask[slotI];
+    if ((currentMask & bit) !== 0) return false;
+    if (countSymbiontBits(currentMask) >= 2) return false;
+    const hasVac =
+      this.orgHasVacuole[slotI] !== 0 &&
+      isRoleFunctionalForOrganism(ROLE_VACUOLE, raceI, currentMask);
+    const chance = (0.04 + this.sEffectiveMutRate * 0.08) * (hasVac ? 3.0 : 1.0);
+    if (Math.random() >= chance) return false;
+
+    const nextMask = currentMask | bit;
+    this.orgSymbiontMask[slotI] = nextMask;
+    this.endosymbiosisCount++;
+    if (roleJ === ROLE_TOXIN) this.orgHasToxin[slotI] = 1;
+    else if (roleJ === ROLE_VACUOLE) this.orgHasVacuole[slotI] = 1;
+    else if (roleJ === ROLE_SYNAPSE) this.orgHasSynapse[slotI] = 1;
+    const g = this.orgGenomes[slotI];
+    if (g) {
+      g.symbiontMask = nextMask;
+      g.lineageId = this.nextLineageId++;
+      this.orgLineageId[slotI] = g.lineageId;
+      g.name = makeSpeciatedName(g);
+    }
+
+    // Convert one non-Core Membrane particle on the living host into the assimilated organelle
+    const { organismId, role, type } = this.buffers;
+    let convertIdx = -1;
+    for (let k = 0; k < this.activeCount; k++) {
+      if (organismId[k] !== orgI) continue;
+      if (role[k] === ROLE_MEMBRANE) {
+        convertIdx = k;
+        break;
+      }
+      if (convertIdx < 0 && role[k] !== ROLE_CORE && role[k] !== ROLE_MOUTH) {
+        convertIdx = k;
+      }
+    }
+    if (convertIdx >= 0) {
+      role[convertIdx] = roleJ;
+      const tSlot = this.findTypeForSlot(roleJ);
+      if (tSlot >= 0) type[convertIdx] = tSlot;
+    }
+
+    this.emitBiteBurst(x, y, z, 0.45, 4.0);
+    return true;
+  }
+
+  public spawnVirus(
+    x?: number,
+    y?: number,
+    targetRace?: RaceId,
+    count = 12,
+    kind: VirusKind = 'lytic'
+  ): number {
+    if (!this.params.bioEnabled) return 0;
+    const W = this.worldWidth;
+    const H = this.worldHeight;
+    const D = this.worldDepth;
+    let raceId: RaceId = targetRace ?? RACE_PLANT;
+    if (targetRace === undefined) {
+      let bestCount = -1;
+      for (let r = 0; r < RACE_COUNT; r++) {
+        if (this.raceCounts[r] > bestCount) {
+          bestCount = this.raceCounts[r];
+          raceId = r as RaceId;
+        }
+      }
+    }
+    let cx = x !== undefined ? x : W * 0.5;
+    let cy = y !== undefined ? y : H * 0.5;
+    if (this.params.obstaclesEnabled) {
+      this.terrainField.findOpenSpot(cx, cy, 24, W, H, this.openSpotScratch);
+      cx = this.openSpotScratch[0];
+      cy = this.openSpotScratch[1];
+    }
+    const kindCode = kind === 'temperate' ? 1 : 0;
+    const strain = this.nextViralStrainId++;
+    let spawned = 0;
+    const cz = D * 0.5;
+    const virionCap = clamp(Math.round(this.params.maxVirions ?? MAX_VIRIONS), 0, MAX_VIRIONS);
+    for (let k = 0; k < count && this.activeVirionCount < virionCap; k++) {
+      const v = this.activeVirionCount++;
+      const ang = (k / Math.max(1, count)) * Math.PI * 2 + (Math.random() - 0.5) * 0.5;
+      const spd = 45 + Math.random() * 50;
+      let px = cx + Math.cos(ang) * (10 + Math.random() * 18);
+      let py = cy + Math.sin(ang) * (10 + Math.random() * 18);
+      if (this.params.obstaclesEnabled) {
+        this.terrainField.findOpenSpot(px, py, 14, W, H, this.openSpotScratch);
+        px = this.openSpotScratch[0];
+        py = this.openSpotScratch[1];
+      }
+      this.virionX[v] = clamp(px, 0, this.maxFloat32X);
+      this.virionY[v] = clamp(py, 0, this.maxFloat32Y);
+      this.virionZ[v] = clamp(cz + (Math.random() - 0.5) * D * 0.32, 0.08 * D, 0.92 * D);
+      this.virionVx[v] = Math.cos(ang) * spd;
+      this.virionVy[v] = Math.sin(ang) * spd;
+      this.virionAge[v] = 0;
+      this.virionMaxAge[v] = 38 + Math.random() * 18;
+      this.virionTargetRace[v] = raceId;
+      this.virionKind[v] = kindCode;
+      this.virionStrain[v] = strain;
+      spawned++;
+    }
+    if (spawned > 0) {
+      this.emitBiteBurst(cx, cy, cz, 0.36, kindCode === 1 ? 4.0 : 5.0);
+    }
+    return spawned;
+  }
+
+  public launchCustomWorld(config: WorldSetupConfig): void {
+    this.endGrab();
+    this.activeCount = 0;
+    this.activeBondCount = 0;
+    this.orgUsed.fill(0);
+    this.orgIdBySlot.fill(0);
+    this.orgParentId.fill(0);
+    this.orgAnchoredCount.fill(0);
+    this.orgHasAnchor.fill(0);
+    this.orgHasMuscles.fill(0);
+    this.orgHasLink.fill(0);
+    this.orgHasToxin.fill(0);
+    this.orgHasVacuole.fill(0);
+    this.orgHasSynapse.fill(0);
+    this.orgColonyPattern.fill(0);
+    this.orgColonyMaxSize.fill(1);
+    this.orgColonySize.fill(1);
+    this.orgColonyRoot.fill(0);
+    this.orgSymbiontMask.fill(0);
+    this.orgViralResist.fill(0.15);
+    this.orgInfectedStrain.fill(0);
+    this.orgInfectionLoad.fill(0);
+    this.orgInfectedTargetRace.fill(0);
+    this.orgInfectedKind.fill(0);
+    this.orgProphageStrain.fill(0);
+    this.orgProphageTargetRace.fill(0);
+    this.orgImmuneStrain.fill(0);
+    this.orgSpec.fill(0);
+    this.particleInfected.fill(0);
+    this.activeVirionCount = 0;
+    this.viralEmergenceTimer = 0;
+    this.cachedInfectedCount = 0;
+    this.endosymbiosisCount = 0;
+    this.orgLineageId.fill(0);
+    this.orgColonyBonds.fill(0);
+    this.orgHasVacuole.fill(0);
+    this.orgHasSynapse.fill(0);
+    this.orgColonyPattern.fill(0);
+    this.orgColonyMaxSize.fill(1);
+    this.orgColonySize.fill(1);
+    this.orgColonyRoot.fill(0);
+    this.orgGrowthScale.fill(1.0);
+    this.orgColonialKin.fill(0);
+    this.orgLaunchedSpore.fill(0);
+    this.orgLunge.fill(0);
+    this.orgSightX.fill(0);
+    this.orgSightY.fill(0);
+    this.orgSightZ.fill(0);
+    this.orgEvadeX.fill(0);
+    this.orgEvadeY.fill(0);
+    this.sightTimer = 0;
+    this.orgMateSlot.fill(0);
+    this.orgGenomes.fill(null);
+    this.coreConnected.fill(0);
+    this.detachedTimer.fill(0);
+    this.particleFlash.fill(0);
+    this.biteBurstCount = 0;
+    this.particleColonyBonds.fill(0);
+    this.coreConnectivityDirty = true;
+    this.pendingLinkCount = 0;
+    this.raceCounts.fill(0);
+    this.raceExtinctTimer.fill(0);
+    this.cachedOrganismCount = 0;
+    this.cachedLineageCount = 0;
+    this.highestOrgSlot = 0;
+    this.homeostasisTimer = 0;
+    this.shedTimer = 0;
+    this.lastFreeNutrientCount = 0;
+    this.simTime = 0;
+    this.cycleTime = 0;
+    this.histHead = 0;
+    this.histCount = 0;
+    this.histTimer = 0;
+    this.crossoverCount = 0;
+
+    this.params.bioEnabled = true;
+    this.params.carryingCapacity = clamp(Math.round(config.carryingCapacity), 500, MAX_PARTICLES);
+    this.params.virusesEnabled = config.virusesEnabled;
+    this.params.maxVirions = clamp(Math.round(config.maxVirions ?? MAX_VIRIONS), 0, MAX_VIRIONS);
+    this.activePresetId = 'ecosystem';
+    this.setMap(normalizeMapId(config.mapId));
+    const mapEnv = getMapEnvDefaults(this.activeMapId);
+    this.params.temperature = mapEnv.temperature;
+    this.params.lightExposure = mapEnv.lightExposure;
+    this.params.toxicity = mapEnv.toxicity;
+
+    const W = this.worldWidth;
+    const H = this.worldHeight;
+    const D = this.worldDepth;
+    const obstaclesEnabled = this.params.obstaclesEnabled;
+    const catalog = [...ALL_CATALOG_GENOMES, ...this.customGenomes];
+    const tmpSpot = new Float32Array(3);
+    const mapZones = getBiomeZonesForMap(this.activeMapId);
+    const anchorHints = getAnchorHintsForMap(this.activeMapId);
+
+    let refugeMask = 0;
+    for (const entry of config.species) {
+      if (entry.count > 0) {
+        const g = catalog.find((item) => item.id === entry.genomeId);
+        if (g) refugeMask |= 1 << g.race;
+      }
+    }
+    this.allowedRefugeMask = refugeMask;
+
+    const pickOpen = (): { x: number; y: number; z: number } => {
+      let x = (0.1 + Math.random() * 0.8) * W;
+      let y = (0.1 + Math.random() * 0.8) * H;
+      if (obstaclesEnabled) {
+        this.terrainField.findOpenSpot(x, y, 52, W, H, this.openSpotScratch);
+        x = this.openSpotScratch[0];
+        y = this.openSpotScratch[1];
+      }
+      return { x, y, z: (0.18 + Math.random() * 0.64) * D };
+    };
+
+    const pickBiome = (biomeId: number): { x: number; y: number; z: number } => {
+      let match = 0;
+      for (let z = 0; z < mapZones.length; z++) {
+        if (mapZones[z].biomeId === biomeId) match++;
+      }
+      if (match === 0) return pickOpen();
+      let pick = Math.floor(Math.random() * match);
+      for (let z = 0; z < mapZones.length; z++) {
+        const s = mapZones[z];
+        if (s.biomeId !== biomeId) continue;
+        if (pick-- === 0) {
+          let x = s.nx * W + gaussianJitter() * (s.radius * W * 0.5);
+          let y = s.ny * H + gaussianJitter() * (s.radius * H * 0.5);
+          if (obstaclesEnabled) {
+            this.terrainField.findOpenSpot(x, y, 48, W, H, this.openSpotScratch);
+            x = this.openSpotScratch[0];
+            y = this.openSpotScratch[1];
+          }
+          return { x, y, z: (0.20 + Math.random() * 0.60) * D };
+        }
+      }
+      return pickOpen();
+    };
+
+    for (const entry of config.species) {
+      const count = Math.max(0, Math.min(200, Math.round(entry.count)));
+      if (count === 0) continue;
+      const g = catalog.find((item) => item.id === entry.genomeId);
+      if (!g) continue;
+      const hasAnchor = g.nodes.some((nd) => nd.role === ROLE_ANCHOR);
+      for (let i = 0; i < count; i++) {
+        if (this.activeCount + g.nodes.length >= MAX_PARTICLES - 20) break;
+        if (hasAnchor && obstaclesEnabled) {
+          const hints = g.race === RACE_FUNGI ? anchorHints.fungi : anchorHints.plant;
+          const h = hints[i % hints.length];
+          this.terrainField.findSurfaceAnchorSpot(
+            h[0] + (Math.random() - 0.5) * 0.04,
+            h[1] + (Math.random() - 0.5) * 0.04,
+            W,
+            H,
+            tmpSpot
+          );
+          const ang = tmpSpot[2];
+          this.spawnGenome(
+            g,
+            tmpSpot[0] + Math.cos(ang) * 34,
+            tmpSpot[1] + Math.sin(ang) * 34,
+            (0.22 + Math.random() * 0.56) * D,
+            0,
+            0,
+            0,
+            ang
+          );
+        } else if (g.specialization === 'filament') {
+          const p = pickBiome(BIOME_SHALLOWS);
+          this.spawnGenome(g, p.x, p.y, clamp(0.70 * D + (Math.random() - 0.5) * 0.14 * D, 0.2 * D, 0.9 * D));
+        } else if (g.specialization === 'methanogen') {
+          const p = pickBiome(BIOME_TRENCH);
+          this.spawnGenome(g, p.x, p.y, clamp(0.24 * D + Math.random() * 0.22 * D, 0.12 * D, 0.6 * D));
+        } else if (g.race === RACE_PLANT || g.id === 'volvox-colony' || g.id === 'silica-diatom') {
+          const p = pickBiome(BIOME_SHALLOWS);
+          this.spawnGenome(g, p.x, p.y, p.z);
+        } else if (g.race === RACE_ARCHAEA && g.specialization !== 'psychrophile') {
+          const p = pickBiome(BIOME_VENT);
+          this.spawnGenome(g, p.x, p.y, p.z);
+        } else if (g.race === RACE_FUNGI || g.race === RACE_ANIMAL) {
+          const p = pickBiome(BIOME_TRENCH);
+          this.spawnGenome(g, p.x, p.y, p.z);
+        } else {
+          const p = pickOpen();
+          this.spawnGenome(g, p.x, p.y, p.z);
+        }
+      }
+    }
+
+    const nutType = this.findTypeForSlot(ROLE_NUTRIENT);
+    const fallbackType = nutType >= 0 ? nutType : 0;
+    const nutCount = Math.max(0, Math.min(config.initialNutrients, MAX_PARTICLES - this.activeCount));
+    const {
+      posX, posY, posZ, velX, velY, velZ,
+      type, role, race, seed, energy, organismId, neighborCount,
+    } = this.buffers;
+    for (let k = 0; k < nutCount; k++) {
+      const idx = this.activeCount++;
+      const p = pickOpen();
+      posX[idx] = clamp(p.x, 0, this.maxFloat32X);
+      posY[idx] = clamp(p.y, 0, this.maxFloat32Y);
+      posZ[idx] = clamp(p.z, 0, this.maxFloat32Z);
+      velX[idx] = (Math.random() - 0.5) * 18;
+      velY[idx] = (Math.random() - 0.5) * 18;
+      velZ[idx] = 0;
+      type[idx] = fallbackType;
+      role[idx] = ROLE_NUTRIENT;
+      race[idx] = 0;
+      seed[idx] = Math.random();
+      energy[idx] = 0.65;
+      organismId[idx] = 0;
+      neighborCount[idx] = 0;
+      this.particleArchCode[idx] = ARCH_NONE;
+      this.particleOrgSlot[idx] = 0;
+      this.detachedTimer[idx] = 0;
+      this.particleFlash[idx] = 0;
+      this.reproCooldown[idx] = 0;
+    }
+
+    this.params.totalParticles = this.activeCount;
+    this.recountOrganisms();
+
+    for (const vEntry of config.viruses) {
+      const vc = Math.max(0, Math.min(120, Math.round(vEntry.count)));
+      if (vc <= 0) continue;
+      const tRace = vEntry.targetRace === 'auto' ? undefined : vEntry.targetRace;
+      const p = pickOpen();
+      this.spawnVirus(p.x, p.y, tRace, vc, vEntry.kind);
+    }
+
+    this.recordHistorySample();
+  }
+
+  private stepViruses(
+    clampedDt: number,
+    W: number,
+    H: number,
+    D: number,
+    isWrap: boolean,
+    biomesEnabled: boolean,
+    obstaclesEnabled: boolean,
+    currentStrength: number,
+    temp: number,
+    lightExp: number,
+    nutType: number
+  ): void {
+    const n = this.activeCount;
+    const { posX, posY, posZ, organismId, race, role, energy, type } = this.buffers;
+    const pSlot = this.particleOrgSlot;
+    const invW = 1 / Math.max(1, W);
+    const invH = 1 / Math.max(1, H);
+
+    // 1. Natural Kill-the-Winner outbreak emergence when one race dominates
+    const virionCap = clamp(Math.round(this.params.maxVirions ?? MAX_VIRIONS), 0, MAX_VIRIONS);
+    if (this.activeVirionCount > virionCap) {
+      this.activeVirionCount = virionCap;
+    }
+    this.viralEmergenceTimer += clampedDt;
+    if (this.viralEmergenceTimer >= 14.0) {
+      this.viralEmergenceTimer = 0;
+      if (this.activeVirionCount < Math.min(48, virionCap) && this.cachedOrganismCount >= 30) {
+        for (let r = 0; r < RACE_COUNT; r++) {
+          if (this.raceShare[r] > 0.48 && this.raceCounts[r] >= 32) {
+            // Find a living organism of the dominant race to nucleate the outbreak beside
+            let targetSlot = 0;
+            const hi = this.highestOrgSlot;
+            let seen = 0;
+            for (let s = 1; s <= hi; s++) {
+              if (this.orgUsed[s] !== 0 && this.orgRace[s] === r && this.orgDotCount[s] > 0) {
+                seen++;
+                if (Math.random() < 1 / seen) targetSlot = s;
+              }
+            }
+            if (targetSlot > 0) {
+              const invD = 1 / Math.max(1, this.orgDotCount[targetSlot]);
+              this.spawnVirus(
+                this.orgCenterX[targetSlot] * invD,
+                this.orgCenterY[targetSlot] * invD,
+                r as RaceId,
+                8
+              );
+              break;
+            }
+          }
+        }
+      }
+    }
+
+    // 2. Passive virion drift, environmental decay & single-cell spatial-grid adsorption
+    const decayMul = (lightExp > 1.5 ? 1.45 : 1.0) * (temp > 55 ? 1.5 : 1.0);
+    const grid = this.spatialGrid;
+    const gNx = grid.nx;
+    const gNy = grid.ny;
+    const gNz = grid.nz;
+    const gNxy = gNx * gNy;
+    const invCellX = 1 / Math.max(1e-3, grid.cellSizeX);
+    const invCellY = 1 / Math.max(1e-3, grid.cellSizeY);
+    const invCellZ = 1 / Math.max(1e-3, grid.cellSizeZ);
+    const cellHead = grid.cellHead;
+    const particleNext = grid.particleNext;
+    const currScratch = this.currScratch;
+    const tScratch = this.terrainScratch;
+    const drag = Math.pow(0.5, clampedDt * 1.4);
+
+    for (let v = this.activeVirionCount - 1; v >= 0; v--) {
+      const nextAge = this.virionAge[v] + clampedDt * decayMul;
+      if (nextAge >= this.virionMaxAge[v]) {
+        const last = --this.activeVirionCount;
+        if (v !== last) {
+          this.virionX[v] = this.virionX[last];
+          this.virionY[v] = this.virionY[last];
+          this.virionZ[v] = this.virionZ[last];
+          this.virionVx[v] = this.virionVx[last];
+          this.virionVy[v] = this.virionVy[last];
+          this.virionAge[v] = this.virionAge[last];
+          this.virionMaxAge[v] = this.virionMaxAge[last];
+          this.virionTargetRace[v] = this.virionTargetRace[last];
+          this.virionKind[v] = this.virionKind[last];
+          this.virionStrain[v] = this.virionStrain[last];
+        }
+        continue;
+      }
+      this.virionAge[v] = nextAge;
+
+      let x = this.virionX[v];
+      let y = this.virionY[v];
+      const z = this.virionZ[v];
+      let vx = this.virionVx[v] * drag;
+      let vy = this.virionVy[v] * drag;
+
+      if (biomesEnabled && currentStrength > 0.001) {
+        sampleCurrentFieldInto(x * invW, y * invH, this.simTime, currScratch, this.activeMapId);
+        const cell = this.biomeGrid.sampleCellIndex(x, y, W, H);
+        const cMul = this.biomeGrid.currentMul[cell] * currentStrength * 1.15;
+        vx += currScratch[0] * cMul * clampedDt;
+        vy += currScratch[1] * cMul * clampedDt;
+      }
+      const ph = this.simTime * 11.0 + v * 2.3;
+      vx += Math.sin(ph) * 48 * clampedDt;
+      vy += Math.cos(ph * 1.17) * 48 * clampedDt;
+
+      x += vx * clampedDt;
+      y += vy * clampedDt;
+
+      if (obstaclesEnabled) {
+        this.terrainField.sampleInto(x, y, W, H, tScratch);
+        if (tScratch[0] < 10) {
+          const push = 10 - tScratch[0];
+          x += tScratch[1] * push;
+          y += tScratch[2] * push;
+          const vn = vx * tScratch[1] + vy * tScratch[2];
+          if (vn < 0) {
+            vx -= 1.6 * vn * tScratch[1];
+            vy -= 1.6 * vn * tScratch[2];
+          }
+        }
+      }
+
+      if (isWrap) {
+        x = wrapCoord(x, W);
+        y = wrapCoord(y, H);
+      } else {
+        if (x < 0) { x = 0; if (vx < 0) vx = -0.8 * vx; }
+        else if (x > W) { x = this.maxFloat32X; if (vx > 0) vx = -0.8 * vx; }
+        if (y < 0) { y = 0; if (vy < 0) vy = -0.8 * vy; }
+        else if (y > H) { y = this.maxFloat32Y; if (vy > 0) vy = -0.8 * vy; }
+      }
+
+      this.virionX[v] = x;
+      this.virionY[v] = y;
+      this.virionVx[v] = vx;
+      this.virionVy[v] = vy;
+
+      // Single-cell adsorption query
+      let cx = Math.floor(x * invCellX);
+      if (cx < 0) cx = 0; else if (cx >= gNx) cx = gNx - 1;
+      let cy = Math.floor(y * invCellY);
+      if (cy < 0) cy = 0; else if (cy >= gNy) cy = gNy - 1;
+      let cz = Math.floor(z * invCellZ);
+      if (cz < 0) cz = 0; else if (cz >= gNz) cz = gNz - 1;
+
+      const tRace = this.virionTargetRace[v];
+      const strain = this.virionStrain[v];
+      let absorbed = false;
+      let p = cellHead[cz * gNxy + cy * gNx + cx];
+      while (p !== -1) {
+        if (
+          organismId[p] > 0 &&
+          race[p] === tRace &&
+          this.coreConnected[p] !== 0
+        ) {
+          const dx = posX[p] - x;
+          const dy = posY[p] - y;
+          const dz = posZ[p] - z;
+          if (dx * dx + dy * dy + dz * dz < 32 * 32) {
+            const slot = pSlot[p];
+            if (
+              slot > 0 &&
+              this.orgInfectedStrain[slot] === 0 &&
+              this.orgImmuneStrain[slot] !== strain &&
+              this.orgProphageStrain[slot] !== strain
+            ) {
+              if (role[p] === ROLE_ARMOR && Math.random() < 0.60) {
+                this.virionVx[v] = -vx * 0.9;
+                this.virionVy[v] = -vy * 0.9;
+                break;
+              }
+              if (Math.random() >= this.orgViralResist[slot] * 0.55) {
+                if (this.virionKind[v] === 1) {
+                  // Temperate (lysogenic) virion integrates silently as a prophage
+                  if (this.orgProphageStrain[slot] === 0) {
+                    this.orgProphageStrain[slot] = strain;
+                    this.orgProphageTargetRace[slot] = tRace;
+                    absorbed = true;
+                  }
+                } else {
+                  this.orgInfectedStrain[slot] = strain;
+                  this.orgInfectionLoad[slot] = 0.04;
+                  this.orgInfectedTargetRace[slot] = tRace;
+                  this.orgInfectedKind[slot] = 0;
+                  absorbed = true;
+                }
+                break;
+              }
+            }
+          }
+        }
+        p = particleNext[p];
+      }
+
+      if (absorbed) {
+        const last = --this.activeVirionCount;
+        if (v !== last) {
+          this.virionX[v] = this.virionX[last];
+          this.virionY[v] = this.virionY[last];
+          this.virionZ[v] = this.virionZ[last];
+          this.virionVx[v] = this.virionVx[last];
+          this.virionVy[v] = this.virionVy[last];
+          this.virionAge[v] = this.virionAge[last];
+          this.virionMaxAge[v] = this.virionMaxAge[last];
+          this.virionTargetRace[v] = this.virionTargetRace[last];
+          this.virionKind[v] = this.virionKind[last];
+          this.virionStrain[v] = this.virionStrain[last];
+        }
+      }
+    }
+
+    // 3. Latent hijacking, acquired immunity clearance & lysis burst (viral shunt -> nutrients)
+    this.particleInfected.fill(0, 0, n);
+    let infectedCount = 0;
+    const hi = this.highestOrgSlot;
+    const loadRate = 0.115 + (temp > 30 ? 0.02 : 0);
+
+    for (let s = 1; s <= hi; s++) {
+      if (this.orgUsed[s] === 0) continue;
+      // Stress-induced lytic switch for dormant temperate prophages
+      const proStrain = this.orgProphageStrain[s];
+      if (proStrain > 0 && this.orgInfectedStrain[s] === 0) {
+        const dPro = this.orgDotCount[s];
+        const avgProE = dPro > 0 ? this.orgEnergySum[s] / dPro : 1.0;
+        const stressed =
+          temp > 40 || this.params.toxicity > 0.22 || avgProE < 0.45;
+        if (stressed && Math.random() < 0.35 * clampedDt) {
+          this.orgInfectedStrain[s] = proStrain;
+          this.orgInfectionLoad[s] = 0.20;
+          this.orgInfectedTargetRace[s] = this.orgProphageTargetRace[s];
+          this.orgInfectedKind[s] = 1;
+          this.orgProphageStrain[s] = 0;
+        }
+      }
+      const strain = this.orgInfectedStrain[s];
+      if (strain <= 0) continue;
+      const dots = this.orgDotCount[s];
+      if (dots === 0) {
+        this.orgInfectedStrain[s] = 0;
+        this.orgInfectionLoad[s] = 0;
+        continue;
+      }
+
+      const nextLoad = this.orgInfectionLoad[s] + loadRate * clampedDt;
+      this.orgInfectionLoad[s] = nextLoad;
+
+      // Host immune clearance (Red Queen adaptation)
+      const avgE = this.orgEnergySum[s] / dots;
+      if (nextLoad > 0.35) {
+        const clearChance =
+          this.orgViralResist[s] * 0.22 * (avgE > 1.05 ? 1.5 : 1.0) * clampedDt;
+        if (Math.random() < clearChance) {
+          this.orgImmuneStrain[s] = strain;
+          this.orgInfectedStrain[s] = 0;
+          this.orgInfectionLoad[s] = 0;
+          this.orgViralResist[s] = Math.min(0.85, this.orgViralResist[s] + 0.05);
+          continue;
+        }
+      }
+
+      if (nextLoad >= 1.0) {
+        // Lysis Burst: rupture host into reusable Nutrient detritus & release 3-5 daughter virions
+        const orgId = this.orgIdBySlot[s];
+        const invD = 1 / dots;
+        const cx = this.orgCenterX[s] * invD;
+        const cy = this.orgCenterY[s] * invD;
+        const cz = this.orgCenterZ[s] * invD;
+        const tRace = this.orgInfectedTargetRace[s];
+        const infKind = this.orgInfectedKind[s];
+
+        for (let i = 0; i < n; i++) {
+          if (organismId[i] !== orgId) continue;
+          organismId[i] = 0;
+          role[i] = ROLE_NUTRIENT;
+          this.particleArchCode[i] = ARCH_NONE;
+          pSlot[i] = 0;
+          this.coreConnected[i] = 0;
+          this.detachedTimer[i] = 0;
+          energy[i] = 0.55;
+          if (nutType >= 0) type[i] = nutType;
+          this.removeBondsForParticle(i);
+        }
+        this.coreConnectivityDirty = true;
+
+        // 8% chance of receptor/strain mutation on lysis burst
+        const mutatedStrain = Math.random() < 0.08 ? this.nextViralStrainId++ : strain;
+        const burstN = 3 + Math.floor(Math.random() * 3);
+        for (let k = 0; k < burstN && this.activeVirionCount < virionCap; k++) {
+          const v = this.activeVirionCount++;
+          const ang = (k / burstN) * Math.PI * 2 + (Math.random() - 0.5) * 0.4;
+          const spd = 70 + Math.random() * 65;
+          this.virionX[v] = clamp(cx + Math.cos(ang) * 14, 0, this.maxFloat32X);
+          this.virionY[v] = clamp(cy + Math.sin(ang) * 14, 0, this.maxFloat32Y);
+          this.virionZ[v] = clamp(cz, 0.08 * D, 0.92 * D);
+          this.virionVx[v] = Math.cos(ang) * spd;
+          this.virionVy[v] = Math.sin(ang) * spd;
+          this.virionAge[v] = 0;
+          this.virionMaxAge[v] = 34 + Math.random() * 18;
+          this.virionTargetRace[v] = tRace;
+          this.virionKind[v] = infKind;
+          this.virionStrain[v] = mutatedStrain;
+        }
+        this.emitBiteBurst(cx, cy, cz, 0.40, 5.0);
+        this.orgInfectedStrain[s] = 0;
+        this.orgInfectionLoad[s] = 0;
+        this.orgInfectedTargetRace[s] = 0;
+        this.orgInfectedKind[s] = 0;
+        this.orgUsed[s] = 0;
+        this.orgIdBySlot[s] = 0;
+        this.orgGenomes[s] = null;
+        continue;
+      }
+
+      infectedCount++;
+    }
+
+    this.cachedInfectedCount = infectedCount;
+    if (infectedCount > 0) {
+      for (let i = 0; i < n; i++) {
+        const slot = pSlot[i];
+        if (slot > 0 && this.orgInfectedStrain[slot] > 0) {
+          this.particleInfected[i] = 1;
+        }
+      }
+    }
   }
 
   private applyDirectionalBio(
@@ -3390,13 +5006,28 @@ export class ParticleEngine {
     const raceJ = race[j];
     const slotI = particleOrgSlot[i];
 
+    // Ciliate filter-feeding vortex pulls free Nutrients gently inward
+    if (
+      slotI > 0 &&
+      this.orgSpec[slotI] === 1 &&
+      (roleI === ROLE_MOUTH || roleI === ROLE_SENSOR) &&
+      orgJ === 0 &&
+      roleJ === ROLE_NUTRIENT &&
+      r > 1 &&
+      r2 < 115 * 115
+    ) {
+      const pull = 340 / r;
+      accX[j] -= dx * pull;
+      accY[j] -= dy * pull;
+    }
+
     // Universal Mouth or Fungi-native Hypha decomposition
     if (roleI === ROLE_MOUTH) {
       if (orgJ === 0 && roleJ === ROLE_NUTRIENT && r2 < 34 * 34) {
         if (pendingRemove[j] === 0 && pendingRemove[i] === 0) {
           pendingRemove[j] = 1;
           const isCarnivore = slotI > 0 && this.orgBrainPrey[slotI] > 0.50;
-          energy[i] = Math.min(2.0, energy[i] + (isCarnivore ? 0.12 : 0.44));
+          energy[i] = Math.min(2.0, energy[i] + (isCarnivore ? 0.16 : 0.44));
         }
       } else if (orgJ > 0 && orgJ !== orgI && r2 < 42 * 42) {
         const slotJ = particleOrgSlot[j];
@@ -3443,26 +5074,35 @@ export class ParticleEngine {
           }
 
           // Bite-latch velocity drag pulls jaw and prey together during active bites
+          const isParasite = slotI > 0 && this.orgSpec[slotI] === 4 && slotJ > 0 && this.orgDotCount[slotJ] >= 7;
           const rvx = velX[j] - velX[i];
           const rvy = velY[j] - velY[i];
           const rvz = velZ[j] - velZ[i];
-          velX[i] += rvx * 0.14;
-          velY[i] += rvy * 0.14;
-          velZ[i] += rvz * 0.14;
+          const latchI = isParasite ? 0.48 : 0.14;
+          velX[i] += rvx * latchI;
+          velY[i] += rvy * latchI;
+          velZ[i] += rvz * latchI;
+          if (isParasite && r > 1) {
+            const pIn = 280 / r;
+            accX[i] += dx * pIn;
+            accY[i] += dy * pIn;
+          }
           velX[j] -= rvx * 0.22;
           velY[j] -= rvy * 0.22;
           velZ[j] -= rvz * 0.22;
 
+          const symMaskI = slotI > 0 ? this.orgSymbiontMask[slotI] : 0;
           const isBacteriaToxin =
             slotI > 0 &&
             this.orgHasToxin[slotI] !== 0 &&
-            isRoleFunctionalForRace(ROLE_TOXIN, raceI);
+            isRoleFunctionalForOrganism(ROLE_TOXIN, raceI, symMaskI);
           const isCarnivore = slotI > 0 && this.orgBrainPrey[slotI] > 0.50;
           const mouthCount = slotI > 0 ? this.orgHasMouths[slotI] : 1;
           const mouthScale = mouthCount < 32 ? MOUTH_SCALE_LUT[mouthCount] : 0.25;
-          const rateMul = isBacteriaToxin ? 1.55 : 1.0;
+          const toxinMul = isRoleFunctionalForRace(ROLE_TOXIN, raceI) ? 1.55 : 1.38;
+          const rateMul = (isBacteriaToxin ? toxinMul : 1.0) * (isParasite ? 0.55 : 1.0);
           const sameRace = raceI === raceJ;
-          const eff = sameRace ? 0.55 : isCarnivore ? 0.90 : 0.78;
+          const eff = sameRace ? 0.55 : isCarnivore ? 0.96 : 0.78;
           const bonus = getRoleNutritionYield(roleJ, raceI, raceJ);
           const taken = Math.min(energy[j], 1.85 * rateMul * mouthScale * clampedDt);
           if (taken > 0) {
@@ -3471,13 +5111,23 @@ export class ParticleEngine {
             const wasRecentlyHit = particleFlash[i] > 0.24 && particleFlash[j] > 0.26;
             particleFlash[i] = 0.28;
             particleFlash[j] = 0.32;
-            if (energy[j] < 0.42) {
+            const snapThresh = isParasite ? 0.15 : 0.42;
+            if (energy[j] < snapThresh) {
               this.removeBondsForParticle(j);
               this.coreConnectivityDirty = true;
             }
             if (energy[j] <= 0.02) {
               if (!sameRace) {
-                energy[i] = Math.min(2.0, energy[i] + 0.16);
+                energy[i] = Math.min(2.0, energy[i] + 0.24);
+                this.tryEndosymbiosis(
+                  slotI,
+                  orgI,
+                  raceI,
+                  roleJ,
+                  posX[i] + dx * 0.5,
+                  posY[i] + dy * 0.5,
+                  posZ[i] + dz * 0.5
+                );
               }
               this.emitBiteBurst(posX[i] + dx * 0.5, posY[i] + dy * 0.5, posZ[i] + dz * 0.5, 0.38, 2.0);
             } else if (!wasRecentlyHit) {
@@ -3486,16 +5136,20 @@ export class ParticleEngine {
           }
         }
       }
-    } else if (roleI === ROLE_HYPHA && orgI > 0 && isRoleFunctionalForRace(ROLE_HYPHA, raceI)) {
-      if (orgJ === 0 && roleJ === ROLE_NUTRIENT && r2 < 52 * 52) {
+    } else if (
+      roleI === ROLE_HYPHA &&
+      orgI > 0 &&
+      isRoleFunctionalForOrganism(ROLE_HYPHA, raceI, slotI > 0 ? this.orgSymbiontMask[slotI] : 0)
+    ) {
+      if (orgJ === 0 && roleJ === ROLE_NUTRIENT && r2 < 64 * 64) {
         if (pendingRemove[j] === 0 && pendingRemove[i] === 0) {
           pendingRemove[j] = 1;
-          energy[i] = Math.min(2.0, energy[i] + 0.52);
+          energy[i] = Math.min(2.0, energy[i] + 0.62);
         }
       } else if (
         orgJ > 0 &&
         orgJ !== orgI &&
-        r2 < 1600 &&
+        r2 < 2116 &&
         (energy[j] < 0.45 || roleJ === ROLE_MOUTH || particleFlash[i] > 0.05 || r2 < 1024)
       ) {
         const slotJ = particleOrgSlot[j];
@@ -3515,19 +5169,76 @@ export class ParticleEngine {
         ) {
           // Colony mates do not decompose each other
         } else {
-          const bonus = getRoleNutritionYield(roleJ, raceI, raceJ);
-          const taken = Math.min(energy[j], 0.95 * clampedDt);
+          const symEff = isRoleFunctionalForRace(ROLE_HYPHA, raceI) ? 1.0 : 0.72;
+          const plantBonus =
+            raceJ === RACE_PLANT && (roleJ === ROLE_CHLOROPLAST || roleJ === ROLE_MEMBRANE)
+              ? 1.15
+              : 1.0;
+          const bonus = getRoleNutritionYield(roleJ, raceI, raceJ) * plantBonus;
+          const taken = Math.min(energy[j], 1.15 * symEff * clampedDt);
           if (taken > 0) {
             energy[j] -= taken;
             energy[i] = Math.min(2.0, energy[i] + taken * bonus * 0.85);
             const wasRecentlyHit = particleFlash[i] > 0.20 && particleFlash[j] > 0.22;
             particleFlash[i] = 0.24;
             particleFlash[j] = 0.26;
+            if (energy[j] <= 0.02 && raceI !== raceJ) {
+              this.tryEndosymbiosis(
+                slotI,
+                orgI,
+                raceI,
+                roleJ,
+                posX[i] + dx * 0.5,
+                posY[i] + dy * 0.5,
+                posZ[i] + dz * 0.5
+              );
+            }
             if (!wasRecentlyHit) {
               this.emitBiteBurst(posX[i] + dx * 0.5, posY[i] + dy * 0.5, posZ[i] + dz * 0.5, 0.26, 1.0);
             }
           }
         }
+      }
+    }
+
+    // Anchored Root capillary absorption: pull & absorb free nutrients trapped along rock walls
+    if (
+      roleI === ROLE_ANCHOR &&
+      this.particleAnchored[i] !== 0 &&
+      orgJ === 0 &&
+      roleJ === ROLE_NUTRIENT &&
+      (raceI === RACE_PLANT || raceI === RACE_FUNGI) &&
+      r2 < 48 * 48
+    ) {
+      if (r > 1) {
+        const pull = 160 / r;
+        accX[j] -= pull * dx;
+        accY[j] -= pull * dy;
+        accZ[j] -= pull * dz;
+      }
+      if (r2 < 30 * 30 && pendingRemove[j] === 0 && pendingRemove[i] === 0) {
+        pendingRemove[j] = 1;
+        energy[i] = Math.min(2.0, energy[i] + 0.38);
+      }
+    }
+
+    // Protist Vacuole phagocytosis: pull & engulf nearby free nutrients
+    if (
+      roleI === ROLE_VACUOLE &&
+      orgJ === 0 &&
+      roleJ === ROLE_NUTRIENT &&
+      r2 < 54 * 54 &&
+      isRoleFunctionalForOrganism(ROLE_VACUOLE, raceI, slotI > 0 ? this.orgSymbiontMask[slotI] : 0)
+    ) {
+      if (r > 1) {
+        const pull = 220 / r;
+        accX[j] -= pull * dx;
+        accY[j] -= pull * dy;
+        accZ[j] -= pull * dz;
+      }
+      if (r2 < 38 * 38 && pendingRemove[j] === 0 && pendingRemove[i] === 0) {
+        pendingRemove[j] = 1;
+        energy[i] = Math.min(2.0, energy[i] + 0.46);
       }
     }
 
@@ -3757,8 +5468,7 @@ export class ParticleEngine {
       if (
         roleI === ROLE_LINK &&
         roleJ === ROLE_LINK &&
-        r2 < 46 * 46 &&
-        this.pendingLinkCount < MAX_PENDING_LINKS &&
+        r2 < 120 * 120 &&
         orgI > 0 &&
         orgJ > 0 &&
         orgI !== orgJ &&
@@ -3766,9 +5476,52 @@ export class ParticleEngine {
       ) {
         const slotI = this.particleOrgSlot[i];
         const slotJ = this.particleOrgSlot[j];
+        const sameColony = slotI > 0 && slotJ > 0 && this.orgColonyRoot[slotI] === this.orgColonyRoot[slotJ];
+        const isRingPair =
+          slotI > 0 && slotJ > 0 && this.orgColonyPattern[slotI] === 3 && this.orgColonyPattern[slotJ] === 3;
+        let polarityOk = true;
+        if (isRingPair) {
+          const dI = Math.max(1, this.orgDotCount[slotI]);
+          const dJ = Math.max(1, this.orgDotCount[slotJ]);
+          const cI = this.orgHeadingX[slotI] * (posY[i] - this.orgCenterY[slotI] / dI) -
+            this.orgHeadingY[slotI] * (posX[i] - this.orgCenterX[slotI] / dI);
+          const cJ = this.orgHeadingX[slotJ] * (posY[j] - this.orgCenterY[slotJ] / dJ) -
+            this.orgHeadingY[slotJ] * (posX[j] - this.orgCenterX[slotJ] / dJ);
+          polarityOk = cI * cJ < 0; // opposite-polarity ring sockets only!
+        }
+        // Gentle closing attraction between open opposite-polarity tips of a ring colony
         if (
+          isRingPair &&
+          polarityOk &&
+          sameColony &&
+          this.orgColonySize[slotI] >= 3 &&
+          this.particleColonyBonds[i] === 0 &&
+          this.particleColonyBonds[j] === 0 &&
+          r > 1
+        ) {
+          const pull = 160 / r;
+          const accX = this.accX;
+          const accY = this.accY;
+          accX[i] += dx * pull;
+          accY[i] += dy * pull;
+          accX[j] -= dx * pull;
+          accY[j] -= dy * pull;
+        }
+        const snapR2 = isRingPair && sameColony ? 78 * 78 : 46 * 46;
+        const maxCombined = Math.max(this.orgColonyMaxSize[slotI] || 5, this.orgColonyMaxSize[slotJ] || 5);
+        const fitsPattern =
+          sameColony
+            ? this.orgColonyPattern[slotI] === 3 && this.orgColonySize[slotI] >= 3
+            : this.orgColonySize[slotI] + this.orgColonySize[slotJ] <= maxCombined;
+        if (
+          r2 < snapR2 &&
+          this.pendingLinkCount < MAX_PENDING_LINKS &&
           slotI > 0 &&
           slotJ > 0 &&
+          polarityOk &&
+          fitsPattern &&
+          (this.orgSpec[slotI] !== 3 || this.orgEnergySum[slotI] / Math.max(1, this.orgDotCount[slotI]) < 0.74) &&
+          (this.orgSpec[slotJ] !== 3 || this.orgEnergySum[slotJ] / Math.max(1, this.orgDotCount[slotJ]) < 0.74) &&
           (this.orgLaunchedSpore[slotI] === 0 || this.orgAge[slotI] >= 2.2) &&
           (this.orgLaunchedSpore[slotJ] === 0 || this.orgAge[slotJ] >= 2.2) &&
           !this.isFreshKinPair(orgI, orgJ, slotI, slotJ) &&
@@ -3790,15 +5543,19 @@ export class ParticleEngine {
       }
       if (
         roleI === ROLE_SENSOR ||
-        (roleI === ROLE_MOUTH && r2 < 1764) ||
-        (roleI === ROLE_HYPHA && r2 < 2704)
+        (roleI === ROLE_VACUOLE && roleJ === ROLE_NUTRIENT && r2 < 2916) ||
+        (roleI === ROLE_ANCHOR && this.particleAnchored[i] !== 0 && roleJ === ROLE_NUTRIENT && r2 < 2304) ||
+        (roleI === ROLE_MOUTH && (r2 < 1764 || (this.particleOrgSlot[i] > 0 && this.orgSpec[this.particleOrgSlot[i]] === 1 && roleJ === ROLE_NUTRIENT && r2 < 13225))) ||
+        (roleI === ROLE_HYPHA && r2 < 4096)
       ) {
         this.applyDirectionalBio(i, j, dx, dy, dz, r, r2);
       }
       if (
         roleJ === ROLE_SENSOR ||
-        (roleJ === ROLE_MOUTH && r2 < 1764) ||
-        (roleJ === ROLE_HYPHA && r2 < 2704)
+        (roleJ === ROLE_VACUOLE && roleI === ROLE_NUTRIENT && r2 < 2916) ||
+        (roleJ === ROLE_ANCHOR && this.particleAnchored[j] !== 0 && roleI === ROLE_NUTRIENT && r2 < 2304) ||
+        (roleJ === ROLE_MOUTH && (r2 < 1764 || (this.particleOrgSlot[j] > 0 && this.orgSpec[this.particleOrgSlot[j]] === 1 && roleI === ROLE_NUTRIENT && r2 < 13225))) ||
+        (roleJ === ROLE_HYPHA && r2 < 4096)
       ) {
         this.applyDirectionalBio(j, i, -dx, -dy, -dz, r, r2);
       }
@@ -3915,6 +5672,7 @@ export class ParticleEngine {
         this.detachedTimer[writeIdx] = this.detachedTimer[i];
         this.particleFlash[writeIdx] = this.particleFlash[i];
         this.particleColonyBonds[writeIdx] = this.particleColonyBonds[i];
+        this.particleAnchored[writeIdx] = this.particleAnchored[i];
         this.reproCooldown[writeIdx] = this.reproCooldown[i];
       }
       const t = type[i];
@@ -3979,6 +5737,14 @@ export class ParticleEngine {
     this.highestOrgSlot = hiSlot;
     this.cachedOrganismCount = orgCount;
     this.cachedLineageCount = this.seenLineages.size;
+    if (orgCount > 0) {
+      const invOrg = 1 / orgCount;
+      for (let r = 0; r < RACE_COUNT; r++) {
+        this.raceShare[r] = this.raceCounts[r] * invOrg;
+      }
+    } else {
+      this.raceShare.fill(0);
+    }
   }
 
   public resize(newWidth: number, newHeight: number): void {
@@ -3988,7 +5754,7 @@ export class ParticleEngine {
     this.worldHeight = safeH;
     this.maxFloat32X = floorToFloat32(safeW);
     this.maxFloat32Y = floorToFloat32(safeH);
-    this.terrainField.rebuild(safeW, safeH, this.params.boundaryMode !== 'wrap');
+    this.terrainField.rebuild(safeW, safeH, this.params.boundaryMode !== 'wrap', this.activeMapId);
 
     const { posX, posY } = this.buffers;
     const isWrap = this.params.boundaryMode === 'wrap';
@@ -4062,9 +5828,13 @@ export class ParticleEngine {
 
     this.params.numTypes = clamp(Math.round(preset.numTypes), MIN_TYPES, MAX_TYPES);
     this.params.bioEnabled = preset.bioEnabled ?? false;
+    this.allowedRefugeMask = (1 << RACE_COUNT) - 1;
+    this.biomeGrid.rebuild(this.activeMapId);
+    this.terrainField.rebuild(this.worldWidth, this.worldHeight, this.params.boundaryMode !== 'wrap', this.activeMapId);
     this.params.biomesEnabled = preset.paramsOverride?.biomesEnabled ?? (preset.bioEnabled ?? false);
     this.params.obstaclesEnabled = preset.paramsOverride?.obstaclesEnabled ?? (preset.bioEnabled ?? false);
     this.params.seasonsEnabled = preset.paramsOverride?.seasonsEnabled ?? (preset.bioEnabled ?? false);
+    this.params.virusesEnabled = preset.paramsOverride?.virusesEnabled ?? (preset.bioEnabled ?? false);
     this.params.currentStrength =
       preset.paramsOverride?.currentStrength ?? DEFAULT_SIM_PARAMS.currentStrength;
     this.params.mutationRate =
@@ -4151,19 +5921,44 @@ export class ParticleEngine {
       biomesEnabled: overrides?.biomesEnabled ?? DEFAULT_SIM_PARAMS.biomesEnabled,
       obstaclesEnabled: overrides?.obstaclesEnabled ?? DEFAULT_SIM_PARAMS.obstaclesEnabled,
       seasonsEnabled: overrides?.seasonsEnabled ?? (this.params.bioEnabled ? DEFAULT_SIM_PARAMS.seasonsEnabled : false),
+      virusesEnabled: overrides?.virusesEnabled ?? (this.params.bioEnabled ? DEFAULT_SIM_PARAMS.virusesEnabled : false),
+      maxVirions: DEFAULT_SIM_PARAMS.maxVirions,
       currentStrength: overrides?.currentStrength ?? DEFAULT_SIM_PARAMS.currentStrength,
       mutationRate: overrides?.mutationRate ?? DEFAULT_SIM_PARAMS.mutationRate,
       carryingCapacity: overrides?.carryingCapacity ?? DEFAULT_SIM_PARAMS.carryingCapacity,
-      temperature: DEFAULT_SIM_PARAMS.temperature,
-      lightExposure: DEFAULT_SIM_PARAMS.lightExposure,
+      temperature: getMapEnvDefaults(this.activeMapId).temperature,
+      lightExposure: getMapEnvDefaults(this.activeMapId).lightExposure,
       nutrientRichness: DEFAULT_SIM_PARAMS.nutrientRichness,
-      toxicity: DEFAULT_SIM_PARAMS.toxicity,
+      toxicity: getMapEnvDefaults(this.activeMapId).toxicity,
       simSpeed: DEFAULT_SIM_PARAMS.simSpeed,
     };
     if (!this.params.bioEnabled) {
       patch.totalParticles = DEFAULT_SIM_PARAMS.totalParticles;
     }
     this.updateParams(patch);
+  }
+
+  public resetWorldSettings(): void {
+    this.resetPhysicsParams();
+    for (let r = 0; r < RACE_COUNT; r++) {
+      for (let c = 0; c < RACE_COUNT; c++) {
+        this.raceMatrixFlat[r * RACE_COUNT + c] = DEFAULT_RACE_MATRIX[r][c];
+      }
+    }
+    const preset =
+      (this.activePresetId ? PRESETS.find((p) => p.id === this.activePresetId) : undefined) ??
+      PRESETS.find((p) => p.id === (this.params.bioEnabled ? 'ecosystem' : 'symbiosis'));
+    if (preset) {
+      const n = Math.min(this.params.numTypes, preset.matrix.length);
+      for (let r = 0; r < n; r++) {
+        const row = preset.matrix[r];
+        const m = Math.min(this.params.numTypes, row.length);
+        for (let c = 0; c < m; c++) {
+          this.matrixFlat[r * MAX_TYPES + c] = row[c];
+        }
+      }
+    }
+    this.rebuildBiomeMatrices();
   }
 
   public addSpecies(spawnBatch?: number): void {
@@ -4395,9 +6190,6 @@ export class ParticleEngine {
 
   public setTotalParticles(count: number): void {
     const target = clamp(Math.round(count), 1, MAX_PARTICLES);
-    if (this.params.bioEnabled && target > this.params.carryingCapacity) {
-      this.params.carryingCapacity = target;
-    }
 
     // In Ecosystem mode, increasing Total Particle Count spawns raw Nutrients (outside rock)
     if (this.params.bioEnabled && target > this.activeCount) {
@@ -4541,6 +6333,9 @@ export class ParticleEngine {
     if (patch.seasonsEnabled !== undefined) {
       this.params.seasonsEnabled = patch.seasonsEnabled;
     }
+    if (patch.virusesEnabled !== undefined) {
+      this.params.virusesEnabled = patch.virusesEnabled;
+    }
     if (patch.currentStrength !== undefined) {
       this.params.currentStrength = clamp(patch.currentStrength, 0, 2.0);
     }
@@ -4572,7 +6367,7 @@ export class ParticleEngine {
     this.rescaleDepth(oldD);
 
     if (patch.boundaryMode !== undefined && patch.boundaryMode !== oldBoundaryMode) {
-      this.terrainField.rebuild(this.worldWidth, this.worldHeight, this.params.boundaryMode !== 'wrap');
+      this.terrainField.rebuild(this.worldWidth, this.worldHeight, this.params.boundaryMode !== 'wrap', this.activeMapId);
       const { posX, posY } = this.buffers;
       const W = this.worldWidth;
       const H = this.worldHeight;
@@ -4607,6 +6402,21 @@ export class ParticleEngine {
       stiffness: this.bondStiffness,
       activeCount: this.activeBondCount,
     };
+  }
+
+  public getMapId(): MapId {
+    return this.activeMapId;
+  }
+
+  private setMap(mapId: MapId): void {
+    this.activeMapId = mapId;
+    this.biomeGrid.rebuild(mapId);
+    this.terrainField.rebuild(
+      this.worldWidth,
+      this.worldHeight,
+      this.params.boundaryMode !== 'wrap',
+      mapId
+    );
   }
 
   public getOrganismCount(): number {
@@ -4698,6 +6508,8 @@ export class ParticleEngine {
     this.histArchaea[idx] = Math.min(65535, this.raceCounts[RACE_ARCHAEA]);
     this.histFungi[idx] = Math.min(65535, this.raceCounts[RACE_FUNGI]);
     this.histBacteria[idx] = Math.min(65535, this.raceCounts[RACE_BACTERIA]);
+    this.histProtist[idx] = Math.min(65535, this.raceCounts[RACE_PROTIST]);
+    this.histAnimal[idx] = Math.min(65535, this.raceCounts[RACE_ANIMAL]);
     this.histLineages[idx] = Math.min(65535, this.cachedLineageCount);
     this.histHead = (idx + 1) % HISTORY_LEN;
     if (this.histCount < HISTORY_LEN) {
@@ -4711,6 +6523,8 @@ export class ParticleEngine {
     const archaea = new Array<number>(len);
     const fungi = new Array<number>(len);
     const bacteria = new Array<number>(len);
+    const protists = new Array<number>(len);
+    const animals = new Array<number>(len);
     const lineages = new Array<number>(len);
     const start = (this.histHead - len + HISTORY_LEN) % HISTORY_LEN;
     for (let i = 0; i < len; i++) {
@@ -4719,6 +6533,8 @@ export class ParticleEngine {
       archaea[i] = this.histArchaea[idx];
       fungi[i] = this.histFungi[idx];
       bacteria[i] = this.histBacteria[idx];
+      protists[i] = this.histProtist[idx];
+      animals[i] = this.histAnimal[idx];
       lineages[i] = this.histLineages[idx];
     }
     return {
@@ -4726,9 +6542,41 @@ export class ParticleEngine {
       archaea,
       fungi,
       bacteria,
+      protists,
+      animals,
       lineages,
       crossovers: this.crossoverCount,
     };
+  }
+
+  public getVirions(): { data: Float32Array; count: number } {
+    const count = this.activeVirionCount;
+    const out = this.virionRenderData;
+    for (let v = 0; v < count; v++) {
+      const base = v * VIRION_FLOATS;
+      out[base] = this.virionX[v];
+      out[base + 1] = this.virionY[v];
+      out[base + 2] = this.virionZ[v];
+      out[base + 3] = this.virionTargetRace[v] + this.virionKind[v] * 8;
+      out[base + 4] = this.virionAge[v];
+    }
+    return { data: out, count };
+  }
+
+  public getInfectedMask(): Uint8Array {
+    return this.particleInfected;
+  }
+
+  public getVirionCount(): number {
+    return this.activeVirionCount;
+  }
+
+  public getInfectedCount(): number {
+    return this.cachedInfectedCount;
+  }
+
+  public getEndosymbiosisCount(): number {
+    return this.endosymbiosisCount;
   }
 
   public getSnapshot(
@@ -4776,6 +6624,7 @@ export class ParticleEngine {
       raceMatrix: this.getRaceMatrix(),
       customGenomes: this.getCustomGenomes(),
       activePresetId: this.activePresetId,
+      mapId: this.activeMapId,
       fps,
       simStepMs: this.lastStepMs,
       usingWorker,
@@ -4786,6 +6635,9 @@ export class ParticleEngine {
       organismCount: this.cachedOrganismCount,
       lineageCount: this.cachedLineageCount,
       bondCount: this.activeBondCount,
+      virionCount: this.activeVirionCount,
+      infectedCount: this.cachedInfectedCount,
+      endosymbiosisCount: this.endosymbiosisCount,
       simTime: this.simTime,
       grabState: grabState ? { ...grabState } : { ...EMPTY_GRAB_STATE },
       inspectedOrganism: inspectedOrgId ? this.getInspectedOrganism(inspectedOrgId) : null,

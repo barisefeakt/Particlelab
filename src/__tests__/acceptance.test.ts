@@ -306,9 +306,11 @@ describe('Gate 1 Black-Box Acceptance Suite', () => {
       expect(posZ[outIndices[k]]).toBeGreaterThanOrEqual(posZ[outIndices[k - 1]]);
     }
 
-    const far = computeDepthMetrics(0.0, DEFAULT_OPTICS_PARAMS);
-    const focal = computeDepthMetrics(0.5, DEFAULT_OPTICS_PARAMS);
-    const near = computeDepthMetrics(1.0, DEFAULT_OPTICS_PARAMS);
+    expect(DEFAULT_OPTICS_PARAMS.focalDepth).toBeCloseTo(0.90, 5);
+    const midPlaneOptics = { ...DEFAULT_OPTICS_PARAMS, focalDepth: 0.5 };
+    const far = computeDepthMetrics(0.0, midPlaneOptics);
+    const focal = computeDepthMetrics(0.5, midPlaneOptics);
+    const near = computeDepthMetrics(1.0, midPlaneOptics);
 
     // Apparent size increases monotonically from far -> focal -> near
     expect(far.scale).toBeLessThan(focal.scale);

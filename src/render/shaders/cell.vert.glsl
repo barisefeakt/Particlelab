@@ -5,6 +5,7 @@ layout(location = 0) in vec2 aQuadPos;
 layout(location = 1) in vec3 aPosition;
 layout(location = 2) in float aType;
 layout(location = 3) in float aHighlight;
+layout(location = 4) in float aRaceTint;
 
 uniform vec2 uWorldSize;
 uniform float uWorldDepth;
@@ -17,6 +18,7 @@ out vec2 vUV;
 out float vDepthNorm;
 out float vType;
 out float vHighlight;
+out float vRaceTint;
 
 void main() {
   float z = clamp(aPosition.z / max(uWorldDepth, 1e-5), 0.0, 1.0);
@@ -41,4 +43,5 @@ void main() {
   vDepthNorm = z;
   vType = aType;
   vHighlight = clamp(aHighlight, 0.0, 2.0);
+  vRaceTint = aRaceTint;
 }

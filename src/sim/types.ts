@@ -2,6 +2,8 @@ export const MAX_PARTICLES = 16000;
 export const MAX_BONDS = 48000;
 export const MAX_BITE_BURSTS = 128;
 export const BITE_BURST_FLOATS = 6; // x, y, z, age, duration, kind
+export const MAX_VIRIONS = 256;
+export const VIRION_FLOATS = 5; // x, y, z, targetRace, phase
 export const MAX_TYPES = 8;
 export const MIN_TYPES = 1;
 export const WORLD_WIDTH = 13500;
@@ -24,16 +26,20 @@ export const ROLE_HYPHA = 9;       // Spore Lilac (#D8B4FE) - Fungi decompositio
 export const ROLE_TOXIN = 10;      // Venom Teal (#22D3EE) - Bacteria flagellum/toxin burst
 export const ROLE_ANCHOR = 11;     // Sandstone Root (#D9A066) - latches onto rock/cave surfaces
 export const ROLE_LINK = 12;       // Pearl Coral (#E2E8F0) - locks with kin/same-race Link dots to form colonies
-export const ROLE_COUNT = 13;
+export const ROLE_VACUOLE = 13;    // Canary Gold (#FDE047) - Protist phagocytosis & high endosymbiosis
+export const ROLE_SYNAPSE = 14;    // Rose Pulse (#F43F5E) - Fauna neural coordination, sight & lunge boost
+export const ROLE_COUNT = 15;
 
-// Biological races (0..3)
+// Biological races (0..5)
 export const RACE_PLANT = 0;
 export const RACE_ARCHAEA = 1;
 export const RACE_FUNGI = 2;
 export const RACE_BACTERIA = 3;
-export const RACE_COUNT = 4;
+export const RACE_PROTIST = 4;
+export const RACE_ANIMAL = 5;
+export const RACE_COUNT = 6;
 
-export type RaceId = 0 | 1 | 2 | 3;
+export type RaceId = 0 | 1 | 2 | 3 | 4 | 5;
 
 export type SimMode = 'ecosystem' | 'physics';
 
@@ -48,6 +54,45 @@ export type OrganismArchetypeId =
   | 'nutrient-cloud';
 
 export type OrganismAiState = 'foraging' | 'hunting' | 'fleeing' | 'budding';
+
+export type CellSpecialization =
+  | 'standard'
+  | 'ciliate'
+  | 'filament'
+  | 'slime'
+  | 'parasite'
+  | 'diatom'
+  | 'acidophile'
+  | 'methanogen'
+  | 'psychrophile'
+  | 'moss';
+
+export type ColonyPattern = 'none' | 'chain' | 'branch' | 'ring';
+
+export type VirusKind = 'lytic' | 'temperate';
+
+export type MapId = 'archipelago' | 'tidal-atoll' | 'abyssal-caves' | 'cryo-glacier';
+
+export interface WorldSpeciesEntry {
+  genomeId: string;
+  count: number;
+}
+
+export interface WorldVirusEntry {
+  kind: VirusKind;
+  count: number;
+  targetRace: RaceId | 'auto';
+}
+
+export interface WorldSetupConfig {
+  mapId: string;
+  species: WorldSpeciesEntry[];
+  viruses: WorldVirusEntry[];
+  initialNutrients: number;
+  carryingCapacity: number;
+  virusesEnabled: boolean;
+  maxVirions?: number;
+}
 
 export interface GenomeNode {
   dx: number;
@@ -65,6 +110,9 @@ export interface GenomeTraits {
   metabolismMul: number;   // [0.5, 2.2] (coupled with thrustMul & high-cost roles)
   sensorRangeMul: number;  // [0.6, 1.8]
   stiffnessBase: number;   // [280, 620]
+  viralResist?: number;    // [0.02, 0.85] baseline viral resistance (default 0.15)
+  optTemp?: number;        // [0, 75] °C preferred temperature (default 25)
+  toxResist?: number;      // [0.0, 0.90] evolved chemical/acid resistance
 }
 
 export interface GenomeBrain {
@@ -84,6 +132,10 @@ export interface OrganismGenome {
   generation: number;
   mutationCount: number;
   isCustom?: boolean;
+  specialization?: CellSpecialization;
+  colonyPattern?: ColonyPattern;
+  colonyMaxSize?: number;
+  symbiontMask?: number; // 6-bit mask of assimilated foreign exclusive roles (bit0=Chl, bit1=Chemo, bit2=Hypha, bit3=Toxin, bit4=Vacuole, bit5=Synapse)
   nodes: GenomeNode[];
   edges: GenomeEdge[];
   traits: GenomeTraits;
@@ -102,6 +154,7 @@ export interface InspectedOrganism {
   aiState: OrganismAiState;
   biomeId: number;
   biomeName: string;
+  waterDepth: number;
   dotCount: number;
   avgEnergy: number;
   ageSeconds: number;
@@ -111,6 +164,18 @@ export interface InspectedOrganism {
   centerZ: number;
   anchored: boolean;
   colonyBonds: number;
+  colonySize: number;
+  colonyPattern: ColonyPattern;
+  colonyMaxSize: number;
+  symbiontMask: number;
+  symbiontRoles: string[];
+  infected: boolean;
+  infectionProgress: number;
+  immune: boolean;
+  prophage: boolean;
+  specialization: CellSpecialization;
+  optTemp: number;
+  toxResist: number;
   brain: GenomeBrain;
   genome: OrganismGenome;
 }
@@ -135,6 +200,8 @@ export interface SimParams {
   biomesEnabled: boolean;    // enable living biomes, per-biome interaction tables & currents
   obstaclesEnabled: boolean; // enable organic rock obstacles & cave walls
   seasonsEnabled: boolean;   // enable automatic Day/Night & Seasonal cycles
+  virusesEnabled: boolean;   // enable acellular lytic phage viruses (kill-the-winner)
+  maxVirions: number;        // maximum active virions in [0, MAX_VIRIONS], default 256
   currentStrength: number;   // [0, 2.0], default 1.0
   mutationRate: number;      // [0, 1.0], default 0.35
   temperature: number;       // [0, 80] °C, default 25
@@ -146,7 +213,7 @@ export interface SimParams {
 }
 
 export interface OpticsParams {
-  focalDepth: number;             // z_f in [0.10, 0.90], default 0.50
+  focalDepth: number;             // z_f in [0.10, 0.90], default 0.90
   foregroundTransparency: number; // [0.00, 1.00], default 1.00
   depthBlurIntensity: number;     // [0.00, 2.00], default 1.00
   cellRadius: number;             // base dot radius in world units, default 6.5
@@ -200,6 +267,8 @@ export interface PopulationHistory {
   archaea: number[];
   fungi: number[];
   bacteria: number[];
+  protists: number[];
+  animals: number[];
   lineages: number[];
   crossovers: number;
 }
@@ -214,6 +283,7 @@ export interface HudSnapshot {
   raceMatrix: number[][];    // 4 x 4 race diplomacy matrix in [-1, 1]
   customGenomes: OrganismGenome[];
   activePresetId: string | null;
+  mapId: MapId;
   fps: number;
   simStepMs: number;
   usingWorker: boolean;
@@ -222,6 +292,9 @@ export interface HudSnapshot {
   organismCount: number;
   lineageCount: number;
   bondCount: number;
+  virionCount: number;
+  infectedCount: number;
+  endosymbiosisCount: number;
   simTime: number;
   grabState: GrabState;
   inspectedOrganism: InspectedOrganism | null;

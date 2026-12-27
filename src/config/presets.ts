@@ -13,6 +13,21 @@ export interface SpawnRecipe {
   nutrientClouds: number;
   particlesPerCloud: number;
   ambientRogues: number;
+  ciliates?: number;
+  filaments?: number;
+  slimeMolds?: number;
+  parasites?: number;
+  diatoms?: number;
+  acidophiles?: number;
+  methanogens?: number;
+  cryos?: number;
+  caveLichens?: number;
+  snareFungi?: number;
+  yeasts?: number;
+  bacilli?: number;
+  volvox?: number;
+  hydras?: number;
+  mosses?: number;
 }
 
 export interface PresetDefinition {
@@ -34,6 +49,7 @@ export interface PresetDefinition {
       | 'biomesEnabled'
       | 'obstaclesEnabled'
       | 'seasonsEnabled'
+      | 'virusesEnabled'
       | 'currentStrength'
       | 'mutationRate'
       | 'carryingCapacity'
@@ -55,6 +71,8 @@ export const DEFAULT_SIM_PARAMS: SimParams = {
   biomesEnabled: true,
   obstaclesEnabled: true,
   seasonsEnabled: true,
+  virusesEnabled: true,
+  maxVirions: 256,
   currentStrength: 1.0,
   mutationRate: 0.35,
   temperature: 25,
@@ -66,7 +84,7 @@ export const DEFAULT_SIM_PARAMS: SimParams = {
 };
 
 export const DEFAULT_OPTICS_PARAMS: OpticsParams = {
-  focalDepth: 0.50,
+  focalDepth: 0.90,
   foregroundTransparency: 1.00,
   depthBlurIntensity: 1.00,
   cellRadius: 6.5,
@@ -91,22 +109,38 @@ export const PRESETS: readonly PresetDefinition[] = [
   {
     id: 'ecosystem',
     name: 'Living Ecosystem',
-    description: 'All 4 races (Plants, Archaea, Fungi, Bacteria) evolving with genomes across biomes.',
+    description: 'All 6 races (Plants, Archaea, Fungi, Bacteria, Protists, Fauna) evolving with patterned colonies across biomes.',
     numTypes: 8,
     bioEnabled: true,
     spawnRecipe: {
-      swimmers: 62,
-      predators: 34,
-      producers: 36,
-      kelp: 30,
-      corals: 20,
-      archons: 34,
-      fungi: 38,
-      worms: 24,
-      reefs: 16,
-      nutrientClouds: 18,
+      // Balanced ~40-44 starting organisms per race
+      producers: 10,
+      kelp: 8,
+      corals: 6,
+      filaments: 6,
+      reefs: 6,
+      mosses: 8,
+      archons: 14,
+      acidophiles: 10,
+      methanogens: 10,
+      cryos: 10,
+      fungi: 12,
+      caveLichens: 10,
+      snareFungi: 10,
+      yeasts: 12,
+      swimmers: 18,
+      parasites: 12,
+      bacilli: 14,
+      ciliates: 12,
+      slimeMolds: 10,
+      diatoms: 12,
+      volvox: 10,
+      predators: 14,
+      worms: 14,
+      hydras: 12,
+      nutrientClouds: 16,
       particlesPerCloud: 22,
-      ambientRogues: 380,
+      ambientRogues: 340,
     },
     matrix: ECO_MATRIX,
     paramsOverride: {
@@ -209,6 +243,7 @@ export const PRESETS: readonly PresetDefinition[] = [
       biomesEnabled: false,
       obstaclesEnabled: false,
       seasonsEnabled: false,
+      virusesEnabled: false,
       currentStrength: 0.0,
       mutationRate: 0.0,
     },
@@ -236,6 +271,7 @@ export const PRESETS: readonly PresetDefinition[] = [
       biomesEnabled: false,
       obstaclesEnabled: false,
       seasonsEnabled: false,
+      virusesEnabled: false,
       currentStrength: 0.0,
       mutationRate: 0.0,
     },

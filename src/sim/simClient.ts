@@ -13,6 +13,7 @@ import {
   type CameraState,
   type GrabState,
   type HudSnapshot,
+  type MapId,
   MAX_BONDS,
   MAX_PARTICLES,
   MAX_TYPES,
@@ -21,10 +22,13 @@ import {
   type OrganismGenome,
   type ParticleBuffers,
   RACE_COUNT,
+  type RaceId,
   type SimMode,
   type SimParams,
+  type VirusKind,
   WORLD_HEIGHT,
   WORLD_WIDTH,
+  type WorldSetupConfig,
 } from './types';
 
 export interface RenderFrameState {
@@ -38,6 +42,7 @@ export interface RenderFrameState {
   bioEnabled: boolean;
   biomesEnabled: boolean;
   obstaclesEnabled: boolean;
+  mapId: MapId;
   temperature: number;
   lightExposure: number;
   toxicity: number;
@@ -45,6 +50,8 @@ export interface RenderFrameState {
   grabMask?: Uint8Array;
   biteBursts?: Float32Array;
   biteBurstCount?: number;
+  virions?: Float32Array;
+  virionCount?: number;
   simStepMs: number;
 }
 
@@ -62,6 +69,7 @@ export class SimClient {
   private activeCount = 0;
   private bondCount = 0;
   private biteBurstCount = 0;
+  private virionCount = 0;
   private worldWidth = WORLD_WIDTH;
   private worldHeight = WORLD_HEIGHT;
   private worldDepth = DEFAULT_SIM_PARAMS.depthRatio * DEFAULT_SIM_PARAMS.rMax;
@@ -69,6 +77,7 @@ export class SimClient {
   private bioEnabled = DEFAULT_SIM_PARAMS.bioEnabled;
   private biomesEnabled = DEFAULT_SIM_PARAMS.biomesEnabled;
   private obstaclesEnabled = DEFAULT_SIM_PARAMS.obstaclesEnabled;
+  private mapId: MapId = 'archipelago';
   private temperature = DEFAULT_SIM_PARAMS.temperature;
   private lightExposure = DEFAULT_SIM_PARAMS.lightExposure;
   private toxicity = DEFAULT_SIM_PARAMS.toxicity;
@@ -135,6 +144,7 @@ export class SimClient {
       raceMatrix: Array.from({ length: RACE_COUNT }, () => new Array(RACE_COUNT).fill(0)),
       customGenomes: [],
       activePresetId: 'ecosystem',
+      mapId: 'archipelago',
       fps: 60,
       simStepMs: 0,
       usingWorker: true,
@@ -147,6 +157,9 @@ export class SimClient {
       organismCount: 0,
       lineageCount: 0,
       bondCount: 0,
+      virionCount: 0,
+      infectedCount: 0,
+      endosymbiosisCount: 0,
       simTime: 0,
       grabState: { active: false, count: 0, screenX: 0, screenY: 0, radiusPx: 0, zNorm: 0.5 },
       inspectedOrganism: null,
@@ -164,6 +177,8 @@ export class SimClient {
         archaea: [],
         fungi: [],
         bacteria: [],
+        protists: [],
+        animals: [],
         lineages: [],
         crossovers: 0,
       },
@@ -194,6 +209,7 @@ export class SimClient {
       this.activeCount = msg.activeCount;
       this.bondCount = msg.bondCount;
       this.biteBurstCount = msg.biteBurstCount;
+      this.virionCount = msg.virionCount;
       this.worldWidth = msg.worldWidth;
       this.worldHeight = msg.worldHeight;
       this.worldDepth = msg.worldDepth;
@@ -201,6 +217,7 @@ export class SimClient {
       this.bioEnabled = msg.bioEnabled;
       this.biomesEnabled = msg.biomesEnabled;
       this.obstaclesEnabled = msg.obstaclesEnabled;
+      this.mapId = msg.mapId;
       this.temperature = msg.temperature;
       this.lightExposure = msg.lightExposure;
       this.toxicity = msg.toxicity;
@@ -238,6 +255,7 @@ export class SimClient {
     this.activeCount = this.fallbackEngine.getActiveCount();
     this.bondCount = this.fallbackEngine.getBonds().activeCount;
     this.biteBurstCount = this.fallbackEngine.getBiteBursts().count;
+    this.virionCount = this.fallbackEngine.getVirionCount();
     this.worldWidth = world.width;
     this.worldHeight = world.height;
     this.worldDepth = world.depth;
@@ -245,6 +263,7 @@ export class SimClient {
     this.bioEnabled = params.bioEnabled;
     this.biomesEnabled = params.biomesEnabled;
     this.obstaclesEnabled = params.obstaclesEnabled;
+    this.mapId = this.fallbackEngine.getMapId();
     const env = this.fallbackEngine.getEffectiveEnv();
     this.temperature = env.temperature;
     this.lightExposure = env.lightExposure;
@@ -309,6 +328,7 @@ export class SimClient {
         bioEnabled: this.bioEnabled,
         biomesEnabled: this.biomesEnabled,
         obstaclesEnabled: this.obstaclesEnabled,
+        mapId: this.mapId,
         temperature: this.temperature,
         lightExposure: this.lightExposure,
         toxicity: this.toxicity,
@@ -355,6 +375,7 @@ export class SimClient {
       bioEnabled: this.bioEnabled,
       biomesEnabled: this.biomesEnabled,
       obstaclesEnabled: this.obstaclesEnabled,
+      mapId: this.mapId,
       temperature: this.temperature,
       lightExposure: this.lightExposure,
       toxicity: this.toxicity,
@@ -362,6 +383,8 @@ export class SimClient {
       grabMask: v.grabMask,
       biteBursts: v.biteBursts,
       biteBurstCount: this.biteBurstCount,
+      virions: v.virions,
+      virionCount: this.virionCount,
       simStepMs: this.simStepMs,
     };
   }
@@ -444,6 +467,15 @@ export class SimClient {
     }
   }
 
+  public launchCustomWorld(config: WorldSetupConfig): void {
+    if (this.fallbackEngine) {
+      this.fallbackEngine.launchCustomWorld(config);
+      this.syncFromFallback();
+    } else {
+      this.post({ type: 'launchCustomWorld', config });
+    }
+  }
+
   public resetPositions(): void {
     if (this.fallbackEngine) {
       this.fallbackEngine.resetPositions();
@@ -459,6 +491,24 @@ export class SimClient {
       this.syncFromFallback();
     } else {
       this.post({ type: 'resetPhysics' });
+    }
+  }
+
+  public resetWorldSettings(): void {
+    if (this.fallbackEngine) {
+      this.fallbackEngine.resetWorldSettings();
+      this.syncFromFallback();
+    } else {
+      this.post({ type: 'resetWorldSettings' });
+    }
+  }
+
+  public spawnVirus(x?: number, y?: number, targetRace?: RaceId, count = 14, kind: VirusKind = 'lytic'): void {
+    if (this.fallbackEngine) {
+      this.fallbackEngine.spawnVirus(x, y, targetRace, count, kind);
+      this.syncFromFallback();
+    } else {
+      this.post({ type: 'spawnVirus', x, y, targetRace, count, kind });
     }
   }
 

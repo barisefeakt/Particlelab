@@ -9,28 +9,36 @@ import {
   type OpticsParams,
   type OrganismArchetypeId,
   type OrganismGenome,
+  type RaceId,
   type SimMode,
   type SimParams,
+  type VirusKind,
+  type WorldSetupConfig,
 } from '../sim/types';
 import { CellDesignerModal } from './CellDesignerModal';
-import { MatrixEditor } from './MatrixEditor';
+import { InfoTip } from './InfoTip';
 import { PopulationChart } from './PopulationChart';
-import { SpeciesBar } from './SpeciesBar';
+import { WorldSetupModal } from './WorldSetupModal';
 
 export interface SimControllerApi {
   getSnapshot(): HudSnapshot;
   subscribe(listener: (snapshot: HudSnapshot) => void): () => void;
   setMode(mode: SimMode): void;
+  setHighlightedRace(race: RaceId | null): void;
+  getHighlightedRace(): RaceId | null;
   setPaused(paused: boolean): void;
   resetPositions(): void;
   resetPhysics(): void;
   resetOptics(): void;
+  resetWorldSettings(): void;
   resetView(): void;
   zoomBy(factor: number): void;
   clearInspect(): void;
   setFollowInspected(follow: boolean): void;
   spawnOrganism(archetype: OrganismArchetypeId): void;
   spawnGenome(genome: OrganismGenome, count?: number): void;
+  spawnVirus(kind?: VirusKind): void;
+  launchCustomWorld(config: WorldSetupConfig): void;
   saveCustomGenome(genome: OrganismGenome): void;
   deleteCustomGenome(id: string): void;
   setMatrixValue(row: number, col: number, value: number): void;
@@ -123,6 +131,8 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({ snapshot, controller
   const [collapsed, setCollapsed] = useState(false);
   const [designerOpen, setDesignerOpen] = useState(false);
   const [designerSeed, setDesignerSeed] = useState<OrganismGenome | null>(null);
+  const [setupOpen, setSetupOpen] = useState(false);
+  const [highlightedRace, setHighlightedRace] = useState<RaceId | null>(null);
   const [openGroups, setOpenGroups] = useState<{
     bio: boolean;
     env: boolean;
@@ -142,21 +152,19 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({ snapshot, controller
   const {
     params,
     optics,
-    matrix,
-    speciesSlots,
-    typeCounts,
     raceCounts,
     raceMatrix,
     customGenomes,
-    activePresetId,
     fps,
     simStepMs,
     usingWorker,
     camera,
-    worldSize,
     organismCount,
     lineageCount,
     bondCount,
+    virionCount,
+    infectedCount,
+    endosymbiosisCount,
     grabState,
     inspectedOrganism,
     followInspected,
@@ -165,10 +173,15 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({ snapshot, controller
     simTime,
   } = snapshot;
   const timerText = formatSimTime(simTime);
-
-  const isEcosystemMode = params.bioEnabled;
-  const totalCountSliderValue = clamp(params.totalParticles, 100, MAX_PARTICLES);
   const roundedFps = Math.round(fps);
+
+  const toggleHighlightRace = (rId: RaceId) => {
+    setHighlightedRace((prev) => {
+      const next = prev === rId ? null : rId;
+      controller.setHighlightedRace(next);
+      return next;
+    });
+  };
 
   const handleBoundaryChange = (mode: BoundaryMode) => {
     if (params.boundaryMode !== mode) {
@@ -180,6 +193,24 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({ snapshot, controller
     setDesignerSeed(seed);
     setDesignerOpen(true);
   };
+
+  const worldSetupModal = setupOpen ? (
+    <WorldSetupModal
+      customGenomes={customGenomes}
+      defaultCap={params.carryingCapacity}
+      defaultVirusesEnabled={params.virusesEnabled}
+      defaultMaxVirions={params.maxVirions}
+      onClose={() => setSetupOpen(false)}
+      onQuickReset={() => {
+        controller.resetPositions();
+        setSetupOpen(false);
+      }}
+      onLaunch={(cfg) => {
+        controller.launchCustomWorld(cfg);
+        setSetupOpen(false);
+      }}
+    />
+  ) : null;
 
   const designerModal = designerOpen ? (
     <CellDesignerModal
@@ -222,24 +253,84 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({ snapshot, controller
         <span className="inspector-val">{inspectedOrganism.biomeName}</span>
       </div>
       <div className="inspector-row">
+        <span className="inspector-label">Climate</span>
+        <span className="inspector-val">
+          Opt {Math.round(inspectedOrganism.optTemp)}&deg;C &middot; ToxRes{' '}
+          {Math.round(inspectedOrganism.toxResist * 100)}%
+        </span>
+      </div>
+      <div className="inspector-row">
+        <span className="inspector-label">Water Depth</span>
+        <span className="inspector-val">
+          {inspectedOrganism.waterDepth < 0.36
+            ? 'Shallow'
+            : inspectedOrganism.waterDepth > 0.68
+              ? 'Abyssal'
+              : 'Mid'}{' '}
+          &middot; {Math.round(inspectedOrganism.waterDepth * 100)}%
+        </span>
+      </div>
+      {inspectedOrganism.symbiontRoles.length > 0 && (
+        <div className="inspector-row">
+          <span className="inspector-label">Symbionts</span>
+          <span className="inspector-val" style={{ color: '#2DD4BF' }}>
+            +{inspectedOrganism.symbiontRoles.join(', +')}
+          </span>
+        </div>
+      )}
+      {inspectedOrganism.infected && (
+        <div className="inspector-row">
+          <span className="inspector-label">Infection</span>
+          <span className="inspector-val" style={{ color: '#A3E635' }}>
+            Viral Load {Math.round(inspectedOrganism.infectionProgress * 100)}%
+          </span>
+        </div>
+      )}
+      {!inspectedOrganism.infected && inspectedOrganism.prophage && (
+        <div className="inspector-row">
+          <span className="inspector-label">Genome</span>
+          <span className="inspector-val" style={{ color: '#C084FC' }}>
+            Prophage Carrier (Dormant)
+          </span>
+        </div>
+      )}
+      {!inspectedOrganism.infected && inspectedOrganism.immune && (
+        <div className="inspector-row">
+          <span className="inspector-label">Immunity</span>
+          <span className="inspector-val" style={{ color: '#7DD3FC' }}>
+            Strain Immune
+          </span>
+        </div>
+      )}
+      <div className="inspector-row">
         <span className="inspector-label">Attachment</span>
         <span
           className="inspector-val"
           style={
-            inspectedOrganism.colonyBonds > 0
+            inspectedOrganism.colonySize > 1 || inspectedOrganism.colonyBonds > 0
               ? { color: '#E2E8F0' }
               : inspectedOrganism.anchored
                 ? { color: '#D9A066' }
                 : undefined
           }
         >
-          {inspectedOrganism.anchored && inspectedOrganism.colonyBonds > 0
-            ? `Anchored · Colony (${inspectedOrganism.colonyBonds})`
-            : inspectedOrganism.colonyBonds > 0
-              ? `Colony (${inspectedOrganism.colonyBonds} links)`
-              : inspectedOrganism.anchored
-                ? 'Anchored on Rock'
-                : 'Free-Drifting'}
+          {(() => {
+            const patLabel =
+              inspectedOrganism.colonyPattern === 'chain'
+                ? 'Chain'
+                : inspectedOrganism.colonyPattern === 'branch'
+                  ? 'Branch'
+                  : inspectedOrganism.colonyPattern === 'ring'
+                    ? 'Ring'
+                    : 'Colony';
+            const roleLabel = inspectedOrganism.colonyBonds >= 2 ? 'Interior' : 'Tip';
+            const isCol = inspectedOrganism.colonySize > 1 || inspectedOrganism.colonyBonds > 0;
+            const colText = `${patLabel} (${inspectedOrganism.colonySize}/${inspectedOrganism.colonyMaxSize} · ${roleLabel})`;
+            if (inspectedOrganism.anchored && isCol) return `Anchored · ${colText}`;
+            if (isCol) return colText;
+            if (inspectedOrganism.anchored) return 'Anchored on Rock';
+            return 'Free-Drifting';
+          })()}
         </span>
       </div>
       <div className="brain-tags" aria-label="Evolved neural instincts">
@@ -333,6 +424,7 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({ snapshot, controller
         {grabOverlay}
         {inspectCard}
         {designerModal}
+        {worldSetupModal}
         <div className="hud-shell is-collapsed">
           <button
             type="button"
@@ -360,6 +452,7 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({ snapshot, controller
       {grabOverlay}
       {inspectCard}
       {designerModal}
+      {worldSetupModal}
       <div className="hud-shell">
         <aside className="hud-panel" aria-label="Simulation controls">
           <header className="hud-header">
@@ -389,30 +482,6 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({ snapshot, controller
             </button>
           </header>
 
-          <div className="hud-mode-bar">
-            <div className="segmented" role="group" aria-label="Simulation Mode">
-              <button
-                type="button"
-                className={`segmented-btn${isEcosystemMode ? ' is-active' : ''}`}
-                aria-pressed={isEcosystemMode}
-                onClick={() => controller.setMode('ecosystem')}
-              >
-                Ecosystem
-              </button>
-              <button
-                type="button"
-                className={`segmented-btn${!isEcosystemMode ? ' is-active' : ''}`}
-                aria-pressed={!isEcosystemMode}
-                onClick={() => {
-                  controller.setMode('physics');
-                  setOpenGroups((prev) => ({ ...prev, physics: true }));
-                }}
-              >
-                Classic Physics
-              </button>
-            </div>
-          </div>
-
           <div className="hud-toolbar">
             <button
               type="button"
@@ -424,19 +493,24 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({ snapshot, controller
             <button
               type="button"
               className="btn btn-compact btn-grow"
-              onClick={() => controller.resetPositions()}
+              onClick={() => openDesigner(null)}
             >
-              Reset World
+              Designer
             </button>
-            {isEcosystemMode && (
-              <button
-                type="button"
-                className="btn btn-compact btn-grow"
-                onClick={() => openDesigner(null)}
-              >
-                Designer
-              </button>
-            )}
+            <button
+              type="button"
+              className="btn btn-compact btn-grow"
+              onClick={() => setSetupOpen(true)}
+            >
+              New World
+            </button>
+            <button
+              type="button"
+              className="btn btn-compact btn-grow"
+              onClick={() => controller.resetWorldSettings()}
+            >
+              Reset Settings
+            </button>
           </div>
 
           <div className="hud-speed-bar">
@@ -449,7 +523,6 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({ snapshot, controller
                     type="button"
                     className={`segmented-btn${active ? ' is-active' : ''}`}
                     aria-pressed={active}
-                    title={`Simulation speed ${spd}× (keys [ / ])`}
                     onClick={() => controller.updateParams({ simSpeed: spd })}
                   >
                     {spd}&times;
@@ -460,38 +533,87 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({ snapshot, controller
           </div>
 
           <div className="hud-scroll">
-            {isEcosystemMode && (
-              <AccordionGroup
-                id="bio"
-                title="Biology & Evolution"
-                summary={`${organismCount} orgs · ${lineageCount} sp`}
-                open={openGroups.bio}
-                onToggle={() => toggleGroup('bio')}
-              >
+            <AccordionGroup
+              id="bio"
+              title="Biology & Evolution"
+              summary={`${organismCount} orgs · ${lineageCount} sp`}
+              open={openGroups.bio}
+              onToggle={() => toggleGroup('bio')}
+            >
               <section className="hud-section" aria-label="Races and Evolution">
                 <div className="section-header">
                   <h2 className="section-title">Races &amp; Evolution</h2>
-                  <span className="section-meta">{bondCount.toLocaleString()} bonds</span>
+                  {highlightedRace !== null ? (
+                    <button
+                      type="button"
+                      className="btn btn-compact"
+                      style={{
+                        borderColor: RACES[highlightedRace].accentHex,
+                        color: RACES[highlightedRace].accentHex,
+                        padding: '2px 7px',
+                      }}
+                      onClick={() => toggleHighlightRace(highlightedRace)}
+                    >
+                      Focus: {RACES[highlightedRace].shortName} &times;
+                    </button>
+                  ) : (
+                    <span className="section-meta">{bondCount.toLocaleString()} bonds</span>
+                  )}
                 </div>
 
                 <div className="biome-legend">
-                  {RACES.map((r) => (
-                    <div key={r.id} className="biome-card" title={r.summary}>
-                      <span
-                        className="swatch-dot"
-                        style={{ backgroundColor: r.accentHex, borderColor: 'rgba(255,255,255,0.5)' }}
-                      />
-                      <div className="biome-text">
+                  {RACES.map((r) => {
+                    const isSelected = highlightedRace === r.id;
+                    const isDimmed = highlightedRace !== null && !isSelected;
+                    return (
+                      <div
+                        key={r.id}
+                        role="button"
+                        tabIndex={0}
+                        aria-pressed={isSelected}
+                        className={`biome-card is-selectable${isSelected ? ' is-highlighted' : ''}${isDimmed ? ' is-dimmed' : ''}`}
+                        style={
+                          isSelected
+                            ? {
+                                borderColor: r.accentHex,
+                                boxShadow: `0 0 0 1px ${r.accentHex}55, inset 0 0 16px ${r.accentHex}22`,
+                              }
+                            : undefined
+                        }
+                        onClick={() => toggleHighlightRace(r.id)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' || e.key === ' ') {
+                            e.preventDefault();
+                            toggleHighlightRace(r.id);
+                          }
+                        }}
+                      >
+                        <span
+                          className="swatch-dot"
+                          style={{ backgroundColor: r.accentHex, borderColor: 'rgba(255,255,255,0.5)' }}
+                        />
                         <span className="biome-name">
                           {r.name} ({raceCounts[r.id] ?? 0})
                         </span>
-                        <span className="biome-meta">{r.exclusiveRoleName}</span>
+                        <InfoTip text={r.summary} label={`${r.name} info`} />
                       </div>
-                    </div>
-                  ))}
+                    );
+                  })}
                 </div>
 
                 <PopulationChart history={history} />
+
+                <div className="brain-tags" aria-label="Viral and endosymbiosis telemetry">
+                  <span className="brain-tag" title="Free acellular lytic phage virions">
+                    Virions {virionCount}
+                  </span>
+                  <span className="brain-tag" title="Currently infected host organisms" style={infectedCount > 0 ? { color: '#A3E635' } : undefined}>
+                    Infected {infectedCount}
+                  </span>
+                  <span className="brain-tag" title="Endosymbiotic organelle assimilation events" style={endosymbiosisCount > 0 ? { color: '#2DD4BF' } : undefined}>
+                    Symbioses {endosymbiosisCount}
+                  </span>
+                </div>
 
                 <div className="slider-field">
                   <div className="slider-label-row">
@@ -516,11 +638,15 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({ snapshot, controller
                   />
                 </div>
 
-                <div className="slider-field" title="Ecosystem stabilizes around this particle target by slowing reproduction, dissolving excess free nutrients, and increasing competition above the cap.">
+                <div className="slider-field">
                   <div className="slider-label-row">
                     <label className="slider-label" htmlFor="ctrl-carrying-capacity">
                       Population Cap
                     </label>
+                    <InfoTip
+                      text="Ecosystem stabilizes around this particle target by slowing reproduction, dissolving excess free nutrients, and increasing competition above the cap."
+                      label="Population Cap info"
+                    />
                     <span className="slider-value">
                       {params.totalParticles.toLocaleString()} /{' '}
                       {params.carryingCapacity.toLocaleString()}
@@ -551,13 +677,16 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({ snapshot, controller
                     />
                     <span>Show Bonds</span>
                   </label>
-                  <button
-                    type="button"
-                    className="btn btn-primary btn-compact"
-                    onClick={() => openDesigner(null)}
-                  >
-                    + Design Cell
-                  </button>
+                  <label className="toggle-chip" title="Toggle acellular lytic phage viruses (kill-the-winner)">
+                    <input
+                      type="checkbox"
+                      checked={params.virusesEnabled}
+                      onChange={(e) =>
+                        controller.updateParams({ virusesEnabled: e.target.checked })
+                      }
+                    />
+                    <span>Viruses</span>
+                  </label>
                 </div>
 
                 <div className="spawn-grid" role="group" aria-label="Spawn starter genome">
@@ -579,6 +708,22 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({ snapshot, controller
                     onClick={() => controller.spawnOrganism('nutrient-cloud')}
                   >
                     + Food
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-compact"
+                    title="Release a lytic phage burst targeting the most populous race at camera center"
+                    onClick={() => controller.spawnVirus('lytic')}
+                  >
+                    + Lytic
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-compact"
+                    title="Release a temperate (lysogenic) virus burst that hides in host DNA across generations"
+                    onClick={() => controller.spawnVirus('temperate')}
+                  >
+                    + Temp.
                   </button>
                 </div>
 
@@ -619,8 +764,7 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({ snapshot, controller
                 )}
 
                 <div className="section-header" style={{ marginTop: 2 }}>
-                  <span className="section-title">Race Diplomacy (4&times;4)</span>
-                  <span className="section-meta">Click to flip</span>
+                  <span className="section-title">Race Diplomacy (6&times;6)</span>
                 </div>
                 <div className="diplomacy-grid">
                   <div className="matrix-corner">R&rarr;C</div>
@@ -656,14 +800,13 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({ snapshot, controller
                   ))}
                 </div>
               </section>
-              </AccordionGroup>
-            )}
+            </AccordionGroup>
 
             <AccordionGroup
               id="env"
               title="Environment & Terrain"
               summary={
-                params.seasonsEnabled && isEcosystemMode
+                params.seasonsEnabled
                   ? `${season.seasonName} · ${Math.round(season.effectiveTemp)}°C`
                   : `${Math.round(params.temperature)}°C · ${Math.round(params.lightExposure * 100)}%☀`
               }
@@ -686,7 +829,7 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({ snapshot, controller
                       currentStrength: 1.0,
                       biomesEnabled: true,
                       obstaclesEnabled: true,
-                      seasonsEnabled: isEcosystemMode,
+                      seasonsEnabled: true,
                     })
                   }
                 >
@@ -694,7 +837,7 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({ snapshot, controller
                 </button>
               </div>
 
-              {params.seasonsEnabled && isEcosystemMode && (
+              {params.seasonsEnabled && (
                 <div className="season-banner" role="status" aria-live="polite">
                   <span className="season-phase">
                     {season.seasonName} &middot; {season.timeOfDay}
@@ -753,11 +896,15 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({ snapshot, controller
               </div>
 
               <div className="slider-list">
-                <div className="slider-field" title="Controls metabolism, viscosity, swimming speed, thermal jitter, and heat stress (Archaea resist up to 70°C).">
+                <div className="slider-field">
                   <div className="slider-label-row">
                     <label className="slider-label" htmlFor="ctrl-temperature">
                       Temperature
                     </label>
+                    <InfoTip
+                      text="Controls metabolism, viscosity, swimming speed, thermal jitter, and heat stress (Archaea resist up to 70°C)."
+                      label="Temperature info"
+                    />
                     <span className="slider-value">
                       {Math.round(params.temperature)}&deg;C &middot;{' '}
                       {params.temperature < 14
@@ -785,11 +932,15 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({ snapshot, controller
                   />
                 </div>
 
-                <div className="slider-field" title="Scales Plant Chloroplast photosynthesis. Above 185%, UV adds mild stress and extra mutations for non-Plants.">
+                <div className="slider-field">
                   <div className="slider-label-row">
                     <label className="slider-label" htmlFor="ctrl-light-exposure">
                       Light Exposure
                     </label>
+                    <InfoTip
+                      text="Scales Plant Chloroplast photosynthesis. Above 185%, UV adds mild stress and extra mutations for non-Plants."
+                      label="Light Exposure info"
+                    />
                     <span className="slider-value">{Math.round(params.lightExposure * 100)}%</span>
                   </div>
                   <input
@@ -808,11 +959,15 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({ snapshot, controller
                   />
                 </div>
 
-                <div className="slider-field" title="Scales Thermal Vent upwelling and ambient nutrient replenishment rate.">
+                <div className="slider-field">
                   <div className="slider-label-row">
                     <label className="slider-label" htmlFor="ctrl-nutrient-richness">
                       Nutrient Richness
                     </label>
+                    <InfoTip
+                      text="Scales Thermal Vent upwelling and ambient nutrient replenishment rate."
+                      label="Nutrient Richness info"
+                    />
                     <span className="slider-value">{Math.round(params.nutrientRichness * 100)}%</span>
                   </div>
                   <input
@@ -831,11 +986,15 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({ snapshot, controller
                   />
                 </div>
 
-                <div className="slider-field" title="Drains energy (Armor & Archaea/Fungi resist best) and increases mutation rate.">
+                <div className="slider-field">
                   <div className="slider-label-row">
                     <label className="slider-label" htmlFor="ctrl-toxicity">
                       Toxicity / Acidity
                     </label>
+                    <InfoTip
+                      text="Drains energy (Armor & Archaea/Fungi resist best) and increases mutation rate."
+                      label="Toxicity info"
+                    />
                     <span className="slider-value">{Math.round(params.toxicity * 100)}%</span>
                   </div>
                   <input
@@ -912,15 +1071,13 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({ snapshot, controller
 
               <div className="biome-legend">
                 {BIOMES.map((b) => (
-                  <div key={b.id} className="biome-card" title={b.summary}>
+                  <div key={b.id} className="biome-card">
                     <span
                       className="biome-swatch"
                       style={{ backgroundColor: b.colorHex, borderColor: b.accentHex }}
                     />
-                    <div className="biome-text">
-                      <span className="biome-name">{b.shortName}</span>
-                      <span className="biome-meta">{b.summary}</span>
-                    </div>
+                    <span className="biome-name">{b.shortName}</span>
+                    <InfoTip text={b.summary} label={`${b.shortName} info`} />
                   </div>
                 ))}
               </div>
@@ -929,72 +1086,13 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({ snapshot, controller
 
             <AccordionGroup
               id="physics"
-              title="Physics & Interactions"
-              summary={`${params.numTypes} types · F${Math.round(params.forceStrength)}`}
+              title="Physics"
+              summary={`F${Math.round(params.forceStrength)} · μ${params.viscosity.toFixed(2)}`}
               open={openGroups.physics}
               onToggle={() => toggleGroup('physics')}
             >
-            <SpeciesBar
-              numTypes={params.numTypes}
-              totalParticles={params.totalParticles}
-              speciesSlots={speciesSlots}
-              typeCounts={typeCounts}
-              bioEnabled={params.bioEnabled}
-              onAddSpecies={() => controller.addSpecies()}
-              onRemoveSpecies={(t) => controller.removeSpecies(t)}
-              onSetTypeCount={(t, count) => controller.setTypeCount(t, count)}
-              onRedistributeEvenly={() => controller.redistributeEvenly()}
-            />
-
-            <MatrixEditor
-              matrix={matrix}
-              speciesSlots={speciesSlots}
-              activePresetId={activePresetId}
-              onSetMatrixValue={(r, c, v) => controller.setMatrixValue(r, c, v)}
-              onRandomizeMatrix={() => controller.randomizeMatrix()}
-              onSymmetrizeMatrix={() => controller.symmetrizeMatrix()}
-              onZeroMatrix={() => controller.zeroMatrix()}
-              onLoadPreset={(id) => controller.loadPreset(id)}
-            />
-
             <section className="hud-section" aria-label="Global Physics">
-              <div className="section-header">
-                <h2 className="section-title">Physics</h2>
-                <button
-                  type="button"
-                  className="btn btn-compact"
-                  aria-label="Reset physics settings"
-                  onClick={() => controller.resetPhysics()}
-                >
-                  Reset
-                </button>
-              </div>
-
               <div className="slider-list">
-                <div className="slider-field">
-                  <div className="slider-label-row">
-                    <label className="slider-label" htmlFor="ctrl-total-particles">
-                      Total Particle Count
-                    </label>
-                    <span className="slider-value">
-                      {params.totalParticles.toLocaleString()}
-                    </span>
-                  </div>
-                  <input
-                    id="ctrl-total-particles"
-                    type="range"
-                    className="slider-input"
-                    min={100}
-                    max={MAX_PARTICLES}
-                    step={100}
-                    value={totalCountSliderValue}
-                    onChange={(e) =>
-                      controller.updateParams({
-                        totalParticles: parseInt(e.target.value, 10),
-                      })
-                    }
-                  />
-                </div>
 
                 <div className="slider-field">
                   <div className="slider-label-row">
@@ -1090,8 +1188,7 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({ snapshot, controller
 
                 <div className="slider-field">
                   <div className="slider-label-row">
-                    <span className="slider-label">Boundary Mode (X/Y)</span>
-                    <span className="section-meta">Z: Soft Wall</span>
+                    <span className="slider-label">Boundary Mode</span>
                   </div>
                   <div className="segmented" role="group" aria-label="Boundary Mode">
                     <button
@@ -1131,9 +1228,12 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({ snapshot, controller
               <div className="section-header">
                 <h2 className="section-title">Map &amp; Camera</h2>
                 <span className="section-meta">
-                  {Math.round(worldSize.width)}&times;{Math.round(worldSize.height)} &middot;{' '}
                   {camera.zoom.toFixed(2)}&times;
                 </span>
+                <InfoTip
+                  text="Click an organism to inspect. Left-drag grabs a 3D region. Right-drag pans the camera. Press F11 for fullscreen."
+                  label="Camera controls"
+                />
               </div>
               <div className="btn-row">
                 <button
@@ -1160,22 +1260,11 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({ snapshot, controller
                   + Zoom
                 </button>
               </div>
-              <span className="matrix-hint">
-                Click org: inspect &middot; Left-drag: grab 3D &middot; Right-drag: pan
-              </span>
             </section>
 
             <section className="hud-section" aria-label="Optics and Depth">
               <div className="section-header">
                 <h2 className="section-title">Optics &amp; Depth</h2>
-                <button
-                  type="button"
-                  className="btn btn-compact"
-                  aria-label="Reset optics settings"
-                  onClick={() => controller.resetOptics()}
-                >
-                  Reset
-                </button>
               </div>
 
               <div className="slider-list">

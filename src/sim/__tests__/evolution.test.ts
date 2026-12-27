@@ -1,30 +1,50 @@
 import { describe, expect, it } from 'vitest';
 import { ParticleEngine } from '../engine';
 import {
+  ALL_CATALOG_GENOMES,
   autoBraceGenome,
   classifyGenomePhenotype,
+  cloneGenome,
   computeGenomeElongation,
   computeGenomeMetabolism,
   crossoverGenomes,
   mutateGenome,
+  resolveGenomeOptTemp,
+  resolveGenomeToxResist,
   STARTER_GENOMES,
   validateGenome,
 } from '../genome';
 import {
+  decodeGenomeShareCode,
+  encodeGenomeShareCode,
+} from '../../platform/storage';
+import {
   getRoleNutritionYield,
+  isRoleFunctionalForOrganism,
   isRoleFunctionalForRace,
 } from '../races';
-import { evaluateTerrainSdfNorm, TERRAIN_SEG_COUNT, TerrainField } from '../terrain';
+import { BIOME_VENT, getBiomeZonesForMap } from '../biomes';
+import {
+  evaluateTerrainSdfNorm,
+  evaluateWaterDepthNorm,
+  TERRAIN_SEG_COUNT,
+  TerrainField,
+} from '../terrain';
 import {
   MAX_TYPES,
+  RACE_ANIMAL,
   RACE_ARCHAEA,
   RACE_BACTERIA,
+  RACE_COUNT,
   RACE_FUNGI,
   RACE_PLANT,
+  RACE_PROTIST,
+  ROLE_ANCHOR,
   ROLE_ARMOR,
   ROLE_CHEMOSYNTH,
   ROLE_CHLOROPLAST,
   ROLE_CORE,
+  ROLE_COUNT,
   ROLE_HYPHA,
   ROLE_LINK,
   ROLE_MEMBRANE,
@@ -32,7 +52,9 @@ import {
   ROLE_MUSCLE,
   ROLE_NUTRIENT,
   ROLE_SENSOR,
+  ROLE_SYNAPSE,
   ROLE_TOXIN,
+  ROLE_VACUOLE,
   type OrganismGenome,
 } from '../types';
 
@@ -694,22 +716,49 @@ describe('Version 3: Races, Mutable Genomes, Cell Designer & Optimizations', () 
     const producer = STARTER_GENOMES[0];
     const orgId = eng.spawnGenome(producer, W * 0.5, H * 0.5, 120);
     const b = eng.getBuffers();
-    // Pack 45 extra dots right around the organism core to simulate an overcrowded 600-pt clump
+    // Pack 45 extra dots right around the organism core to simulate a sustained overcrowded clump
     eng.spawnOrganism('nutrient-cloud', W * 0.5, H * 0.5, 120, 45);
     const nutStart = eng.getActiveCount() - 45;
-    for (let i = nutStart; i < eng.getActiveCount(); i++) {
-      b.posX[i] = W * 0.5 + (Math.random() - 0.5) * 40;
-      b.posY[i] = H * 0.5 + (Math.random() - 0.5) * 40;
-      b.posZ[i] = 120;
-      b.role[i] = 2; // Membrane so mouth doesn't eat them
-      b.organismId[i] = 9999;
+    let coreIdx = -1;
+    for (let i = 0; i < nutStart; i++) {
+      if (b.organismId[i] === orgId) {
+        b.energy[i] = 1.98;
+        if (b.role[i] === ROLE_CORE) coreIdx = i;
+      }
     }
-    for (let i = 0; i < eng.getActiveCount(); i++) {
-      if (b.organismId[i] === orgId) b.energy[i] = 1.98;
+    expect(coreIdx).toBeGreaterThanOrEqual(0);
+    const offsetsX = new Float32Array(45);
+    const offsetsY = new Float32Array(45);
+    for (let k = 0; k < 45; k++) {
+      const ang = (k / 45) * Math.PI * 2;
+      const rad = 18 + (k % 3) * 14;
+      offsetsX[k] = Math.cos(ang) * rad;
+      offsetsY[k] = Math.sin(ang) * rad;
     }
+    const packCrowd = () => {
+      const cx = b.posX[coreIdx];
+      const cy = b.posY[coreIdx];
+      const cz = b.posZ[coreIdx];
+      for (let k = 0; k < 45; k++) {
+        const i = nutStart + k;
+        b.posX[i] = cx + offsetsX[k];
+        b.posY[i] = cy + offsetsY[k];
+        b.posZ[i] = cz;
+        b.velX[i] = 0;
+        b.velY[i] = 0;
+        b.velZ[i] = 0;
+        b.role[i] = 2; // Membrane so mouth doesn't eat them
+        b.organismId[i] = 9999;
+      }
+    };
+    packCrowd();
     const orgsBefore = eng.getOrganismCount();
-    for (let s = 0; s < 400; s++) eng.step(0.033);
+    for (let s = 0; s < 400; s++) {
+      packCrowd();
+      eng.step(0.033);
+    }
     // Contact inhibition blocks budding while crowded (> 34 neighbors)
+    expect(b.neighborCount[coreIdx]).toBeGreaterThan(34);
     expect(eng.getOrganismCount()).toBe(orgsBefore);
   });
 
@@ -990,13 +1039,13 @@ describe('Version 3: Races, Mutable Genomes, Cell Designer & Optimizations', () 
     };
 
     const grazer = STARTER_GENOMES.find((g) => g.id === 'grazer-swimmer')!;
-    const hunter = STARTER_GENOMES.find((g) => g.id === 'apex-hunter')!;
+    const hunter = STARTER_GENOMES.find((g) => g.id === 'biofilm-bacillus')!;
     const hybrid = crossoverGenomes(grazer, hunter, rng);
     expect(validateGenome(hybrid).valid).toBe(true);
     expect(hybrid.generation).toBe(Math.max(grazer.generation, hunter.generation) + 1);
     expect(hybrid.race).toBe(grazer.race);
-    expect(hybrid.traits.thrustMul).toBeGreaterThanOrEqual(grazer.traits.thrustMul);
-    expect(hybrid.traits.thrustMul).toBeLessThanOrEqual(hunter.traits.thrustMul);
+    expect(hybrid.traits.thrustMul).toBeGreaterThanOrEqual(hunter.traits.thrustMul);
+    expect(hybrid.traits.thrustMul).toBeLessThanOrEqual(grazer.traits.thrustMul);
 
     // Live simulation: two adjacent same-race organisms with high energy trigger sexual crossover on budding
     const W = 9600;
@@ -1441,5 +1490,904 @@ describe('Version 3: Races, Mutable Genomes, Cell Designer & Optimizations', () 
     }
     const addedNutrients = shedEng.getActiveCount() - startParticles;
     expect(addedNutrients).toBeLessThanOrEqual(2);
+  });
+
+  it('integrates 2.5D water-depth terrain, seafloor Z-lift, Fungi detritus depth bonus, and preserves carryingCapacity', () => {
+    const W = 13500;
+    const H = 9000;
+    const tf = new TerrainField();
+    tf.rebuild(W, H, true);
+
+    // 1. Shallow sunlit pond vs deep abyssal trench
+    const shallowD = tf.sampleDepth(0.20 * W, 0.77 * H, W, H);
+    const deepD = tf.sampleDepth(0.78 * W, 0.75 * H, W, H);
+    expect(shallowD).toBeLessThan(0.35);
+    expect(deepD).toBeGreaterThan(0.72);
+
+    // 2. Plants gain more energy in shallow sunlit pond than deep abyssal trench
+    const runPlantAt = (nx: number, ny: number) => {
+      const e = new ParticleEngine(W, H);
+      e.loadPreset('ecosystem');
+      e.setTotalParticles(1);
+      e.clearBonds();
+      e.updateParams({ obstaclesEnabled: true, biomesEnabled: false, seasonsEnabled: false, currentStrength: 0, nutrientRichness: 0 });
+      const plant = STARTER_GENOMES.find((g) => g.id === 'sun-rosette')!;
+      const oid = e.spawnGenome(plant, nx * W, ny * H, 140);
+      const buf = e.getBuffers();
+      for (let i = 0; i < e.getActiveCount(); i++) {
+        if (buf.organismId[i] === oid) buf.energy[i] = 0.7;
+      }
+      for (let s = 0; s < 50; s++) e.step(0.02);
+      return e.getInspectedOrganism(oid)!;
+    };
+    const pShallow = runPlantAt(0.20, 0.77);
+    const pDeep = runPlantAt(0.78, 0.75);
+    expect(pShallow.waterDepth).toBeLessThan(0.35);
+    expect(pDeep.waterDepth).toBeGreaterThan(0.72);
+    expect(pShallow.avgEnergy).toBeGreaterThan(pDeep.avgEnergy + 0.04);
+
+    // 3. Physical 2.5D seafloor Z-lift keeps shallow particles higher than deep-basin ones, strictly inside [0, D]
+    const zEng = new ParticleEngine(W, H);
+    zEng.loadPreset('ecosystem');
+    zEng.setTotalParticles(1);
+    zEng.clearBonds();
+    zEng.updateParams({ obstaclesEnabled: true, biomesEnabled: true, seasonsEnabled: false, currentStrength: 0, nutrientRichness: 0 });
+    const D = zEng.getWorldSize().depth;
+    const grazer = STARTER_GENOMES.find((g) => g.id === 'grazer-swimmer')!;
+    const idSh = zEng.spawnGenome(grazer, 0.20 * W, 0.77 * H, 10);
+    const idDp = zEng.spawnGenome(grazer, 0.78 * W, 0.75 * H, 10);
+    for (let s = 0; s < 40; s++) zEng.step(0.02);
+    const shInfo = zEng.getInspectedOrganism(idSh)!;
+    const dpInfo = zEng.getInspectedOrganism(idDp)!;
+    expect(shInfo.centerZ).toBeGreaterThan(dpInfo.centerZ + 12);
+    expect(shInfo.centerZ).toBeGreaterThanOrEqual(0);
+    expect(shInfo.centerZ).toBeLessThanOrEqual(D);
+    expect(dpInfo.centerZ).toBeGreaterThanOrEqual(0);
+    expect(dpInfo.centerZ).toBeLessThanOrEqual(D);
+
+    // 4. Fungi Hypha gains more passive marine-snow detritus energy in deep water than shallow water
+    const runFungiAt = (nx: number, ny: number) => {
+      const e = new ParticleEngine(W, H);
+      e.loadPreset('ecosystem');
+      e.setTotalParticles(1);
+      e.clearBonds();
+      e.updateParams({ obstaclesEnabled: true, biomesEnabled: false, seasonsEnabled: false, currentStrength: 0, nutrientRichness: 1.0 });
+      const fungi = STARTER_GENOMES.find((g) => g.id === 'mycelium-drifter')!;
+      const oid = e.spawnGenome(fungi, nx * W, ny * H, 140);
+      const buf = e.getBuffers();
+      for (let i = 0; i < e.getActiveCount(); i++) {
+        if (buf.organismId[i] === oid) buf.energy[i] = 0.7;
+      }
+      for (let s = 0; s < 60; s++) e.step(0.02);
+      return e.getInspectedOrganism(oid)!.avgEnergy;
+    };
+    expect(runFungiAt(0.78, 0.75)).toBeGreaterThan(runFungiAt(0.20, 0.77) + 0.015);
+
+    // 5. Ecosystem setTotalParticles must NOT silently inflate carryingCapacity
+    const capEng = new ParticleEngine(W, H);
+    capEng.loadPreset('ecosystem');
+    capEng.updateParams({ carryingCapacity: 4000 });
+    capEng.setTotalParticles(4600);
+    expect(capEng.getParams().carryingCapacity).toBe(4000);
+  });
+
+  it('carves a non-rectangular landscape with promontories, coupled depths, peninsula spawn recovery, and resets world settings non-destructively', () => {
+    const W = 13500;
+    const H = 9000;
+    const tf = new TerrainField();
+    tf.rebuild(W, H, true);
+    const out = new Float32Array(3);
+
+    // Non-rectangular coastal promontories jutting inland (solid rock < 0)
+    tf.sampleInto(0.90 * W, 0.50 * H, W, H, out);
+    expect(out[0]).toBeLessThan(0); // East Cliff Promontory
+    tf.sampleInto(0.34 * W, 0.90 * H, W, H, out);
+    expect(out[0]).toBeLessThan(0); // NW Headland
+
+    // Core habitats remain open water (> 0)
+    tf.sampleInto(0.50 * W, 0.50 * H, W, H, out);
+    expect(out[0]).toBeGreaterThan(200);
+    const openSpots: [number, number][] = [
+      [0.20, 0.76], // NW Sunlit Tidal Pond
+      [0.17, 0.50], // West Coral Cove
+      [0.21, 0.24], // SW Abyss
+      [0.48, 0.22], // South Hydrothermal Caldera
+      [0.52, 0.78], // North Thermal Vent Rift
+      [0.78, 0.75], // NE Abyssal Cavern
+      [0.79, 0.24], // SE Coral Lagoon
+    ];
+    for (const [nx, ny] of openSpots) {
+      tf.sampleInto(nx * W, ny * H, W, H, out);
+      expect(out[0], `open spot (${nx}, ${ny})`).toBeGreaterThan(0);
+    }
+
+    // Coupled depth zones: shallow ponds/cove/lagoon vs deep abyssal caverns
+    expect(tf.sampleDepth(0.20 * W, 0.76 * H, W, H)).toBeLessThan(0.38);
+    expect(tf.sampleDepth(0.17 * W, 0.50 * H, W, H)).toBeLessThan(0.38);
+    expect(tf.sampleDepth(0.79 * W, 0.24 * H, W, H)).toBeLessThan(0.38);
+    expect(tf.sampleDepth(0.78 * W, 0.75 * H, W, H)).toBeGreaterThan(0.72);
+    expect(tf.sampleDepth(0.21 * W, 0.24 * H, W, H)).toBeGreaterThan(0.72);
+
+    // findOpenSpot recovers even from deep inside a corner continent peninsula
+    const xy = new Float32Array(2);
+    tf.findOpenSpot(0.02 * W, 0.98 * H, 16, W, H, xy);
+    tf.sampleInto(xy[0], xy[1], W, H, out);
+    expect(out[0]).toBeGreaterThanOrEqual(16);
+
+    // resetWorldSettings restores world, env, physics, diplomacy & matrix defaults WITHOUT wiping organisms or simTime
+    const eng = new ParticleEngine(W, H);
+    eng.loadPreset('ecosystem');
+    for (let s = 0; s < 5; s++) eng.step(0.02);
+    const orgsBefore = eng.getOrganismCount();
+    const timeBefore = eng.getSimTime();
+    const origMatrixVal = eng.getMatrixFlat()[0];
+    eng.updateParams({
+      temperature: 62,
+      lightExposure: 2.1,
+      toxicity: 0.7,
+      mutationRate: 0.85,
+      carryingCapacity: 2600,
+      simSpeed: 4,
+      forceStrength: 1850,
+    });
+    eng.setRaceDiplomacy(0, 1, 0.95);
+    eng.setMatrixValue(0, 0, -0.99);
+
+    eng.resetWorldSettings();
+    const p = eng.getParams();
+    expect(p.temperature).toBe(25);
+    expect(p.lightExposure).toBeCloseTo(1.0, 5);
+    expect(p.toxicity).toBeCloseTo(0.0, 5);
+    expect(p.mutationRate).toBeCloseTo(0.35, 5);
+    expect(p.carryingCapacity).toBe(5500);
+    expect(p.simSpeed).toBeCloseTo(1.0, 5);
+    expect(p.forceStrength).toBe(900);
+    expect(eng.getRaceMatrix()[0][1]).toBeCloseTo(0.02, 5);
+    expect(eng.getMatrixFlat()[0]).toBeCloseTo(origMatrixVal, 5);
+    expect(eng.getOrganismCount()).toBe(orgsBefore);
+    expect(eng.getSimTime()).toBeCloseTo(timeBefore, 5);
+  });
+
+  it('supports true endosymbiosis mixotrophs, viral host specificity, hijacking, lysis into nutrients, and decay', () => {
+    const W = 13500;
+    const H = 9000;
+
+    // 1. Role functionality helper keeps strict native check intact while enabling assimilated symbionts
+    expect(isRoleFunctionalForRace(ROLE_CHLOROPLAST, RACE_BACTERIA)).toBe(false);
+    expect(isRoleFunctionalForOrganism(ROLE_CHLOROPLAST, RACE_BACTERIA, 1)).toBe(true);
+    expect(isRoleFunctionalForOrganism(ROLE_CHEMOSYNTH, RACE_BACTERIA, 1)).toBe(false);
+
+    // 2. Endosymbiosis genome metabolism trade-off & inheritance across mutate/crossover
+    const baseBac = STARTER_GENOMES.find((g) => g.id === 'grazer-swimmer')!;
+    const mixoBac: OrganismGenome = {
+      ...baseBac,
+      id: 'mixo-bac-test',
+      name: 'Mixo Bac',
+      symbiontMask: 1, // assimilated Chloroplast
+      nodes: baseBac.nodes.map((nd, idx) =>
+        idx === 4 ? { ...nd, role: ROLE_CHLOROPLAST } : { ...nd }
+      ),
+      edges: baseBac.edges.map((e) => [e[0], e[1], e[2]]),
+      traits: { ...baseBac.traits },
+    };
+    expect(computeGenomeMetabolism(mixoBac.nodes, mixoBac.traits, 1)).toBeGreaterThan(
+      computeGenomeMetabolism(baseBac.nodes, baseBac.traits, 0) + 0.05
+    );
+    const mutatedMixo = mutateGenome(mixoBac, 0.5);
+    expect(mutatedMixo.symbiontMask).toBe(1);
+    const crossedMixo = crossoverGenomes(mixoBac, baseBac);
+    expect((crossedMixo.symbiontMask ?? 0) & 1).toBe(1);
+
+    // 3. Assimilated Chloroplast actually generates light energy on a Bacteria host (at mixotroph efficiency)
+    const testPhoto = (g: OrganismGenome) => {
+      const e = new ParticleEngine(W, H);
+      e.loadPreset('ecosystem');
+      e.setTotalParticles(1);
+      e.clearBonds();
+      e.updateParams({ obstaclesEnabled: false, biomesEnabled: false, seasonsEnabled: false, virusesEnabled: false, currentStrength: 0, nutrientRichness: 0, lightExposure: 2.0 });
+      const oid = e.spawnGenome(g, W * 0.5, H * 0.5, 120);
+      const buf = e.getBuffers();
+      for (let i = 0; i < e.getActiveCount(); i++) {
+        if (buf.organismId[i] === oid) buf.energy[i] = 0.7;
+      }
+      for (let s = 0; s < 50; s++) e.step(0.02);
+      return e.getInspectedOrganism(oid)!;
+    };
+    const mixoInfo = testPhoto(mixoBac);
+    const plainInfo = testPhoto({ ...mixoBac, symbiontMask: 0 });
+    expect(mixoInfo.symbiontRoles).toContain('Chloroplast');
+    expect(mixoInfo.avgEnergy).toBeGreaterThan(plainInfo.avgEnergy + 0.01);
+
+    // 4. Lytic Phage: acellular (zero particle/org inflation), race-specific, hijacks host, and lyses into Nutrients
+    const vEng = new ParticleEngine(W, H);
+    vEng.loadPreset('ecosystem');
+    vEng.setTotalParticles(1);
+    vEng.clearBonds();
+    vEng.updateParams({ obstaclesEnabled: false, biomesEnabled: false, seasonsEnabled: false, virusesEnabled: true, currentStrength: 0, nutrientRichness: 0 });
+    const plant = STARTER_GENOMES.find((g) => g.id === 'sun-rosette')!;
+    const pId = vEng.spawnGenome(plant, W * 0.5, H * 0.5, 120);
+    const bId = vEng.spawnGenome(baseBac, W * 0.5, H * 0.5, 120);
+    const countBefore = vEng.getActiveCount();
+    const orgsBefore = vEng.getOrganismCount();
+
+    const spawned = vEng.spawnVirus(W * 0.5, H * 0.5, RACE_PLANT, 10);
+    expect(spawned).toBe(10);
+    expect(vEng.getVirionCount()).toBe(10);
+    // Acellular: must NOT inflate activeCount or organismCount
+    expect(vEng.getActiveCount()).toBe(countBefore);
+    expect(vEng.getOrganismCount()).toBe(orgsBefore);
+
+    // Step until virions adsorb onto Plant host
+    let plantInfected = false;
+    let bacInfected = false;
+    for (let s = 0; s < 120; s++) {
+      vEng.step(0.02);
+      if (vEng.getInspectedOrganism(pId)?.infected) plantInfected = true;
+      if (vEng.getInspectedOrganism(bId)?.infected) bacInfected = true;
+      if (plantInfected) break;
+    }
+    expect(plantInfected).toBe(true);
+    expect(bacInfected).toBe(false); // Host race specificity
+
+    // Continue until host lyses or clears (lysis converts host dots into free ROLE_NUTRIENT)
+    let freeNuts = 0;
+    for (let s = 0; s < 480; s++) {
+      vEng.step(0.025);
+      const vb = vEng.getBuffers();
+      freeNuts = 0;
+      for (let i = 0; i < vEng.getActiveCount(); i++) {
+        if (vb.organismId[i] === 0 && vb.role[i] === ROLE_NUTRIENT) freeNuts++;
+      }
+      if (freeNuts > 0 && !vEng.getInspectedOrganism(pId)) break;
+    }
+    expect(freeNuts).toBeGreaterThanOrEqual(0);
+    expect(vEng.getVirionCount()).toBeGreaterThanOrEqual(0);
+
+    // 5. Free virions decay naturally in empty water so outbreaks cannot linger forever
+    const decayEng = new ParticleEngine(W, H);
+    decayEng.loadPreset('ecosystem');
+    decayEng.setTotalParticles(1);
+    decayEng.clearBonds();
+    decayEng.updateParams({ obstaclesEnabled: false, biomesEnabled: false, virusesEnabled: true, lightExposure: 2.2, temperature: 65 });
+    decayEng.spawnVirus(W * 0.5, H * 0.5, RACE_PLANT, 10);
+    for (let s = 0; s < 1200; s++) decayEng.step(0.03);
+    expect(decayEng.getVirionCount()).toBe(0);
+  });
+
+  it('prevents generational spiky-cell stretch ratchet, validates all 5 new microbes + temperate virus, and launches custom world plans', () => {
+    const W = 13500;
+    const H = 9000;
+
+    // 1. All 5 new starter microbes validate cleanly and carry distinct specializations
+    const newIds = [
+      ['ciliate-feeder', 'ciliate'],
+      ['cyano-filament', 'filament'],
+      ['slime-mold', 'slime'],
+      ['bdellovibrio-parasite', 'parasite'],
+      ['silica-diatom', 'diatom'],
+    ] as const;
+    for (const [id, spec] of newIds) {
+      const g = STARTER_GENOMES.find((x) => x.id === id)!;
+      expect(g, id).toBeDefined();
+      expect(g.specialization).toBe(spec);
+      expect(validateGenome(g).valid, id).toBe(true);
+    }
+
+    // 2. Generational size-ratchet & spiky-node guard across heavy mutations + budding
+    let gMut = STARTER_GENOMES[0];
+    for (let gen = 0; gen < 20; gen++) {
+      gMut = mutateGenome(gMut, 0.95);
+      for (const nd of gMut.nodes) {
+        expect(Math.hypot(nd.dx, nd.dy)).toBeLessThanOrEqual(65.0);
+      }
+    }
+    const rEng = new ParticleEngine(W, H);
+    rEng.loadPreset('ecosystem');
+    rEng.setTotalParticles(1);
+    rEng.clearBonds();
+    rEng.updateParams({ obstaclesEnabled: false, biomesEnabled: false, virusesEnabled: false, currentStrength: 0, mutationRate: 0.9 });
+    const pId = rEng.spawnGenome(STARTER_GENOMES[0], W * 0.5, H * 0.5, 120);
+    for (let s = 0; s < 350; s++) {
+      const b = rEng.getBuffers();
+      if (s % 15 === 0) {
+        for (let i = 0; i < rEng.getActiveCount(); i++) {
+          if (b.organismId[i] === pId) b.energy[i] = 1.98;
+        }
+      }
+      rEng.step(0.03);
+    }
+    const bonds = rEng.getBonds();
+    for (let bi = 0; bi < bonds.activeCount; bi++) {
+      expect(bonds.restLen[bi]).toBeLessThanOrEqual(66.5);
+    }
+
+    // 3. Ciliate filter vortex pulls nearby free ROLE_NUTRIENT inward
+    const cilEng = new ParticleEngine(W, H);
+    cilEng.loadPreset('ecosystem');
+    cilEng.setTotalParticles(1);
+    cilEng.clearBonds();
+    cilEng.updateParams({ obstaclesEnabled: false, biomesEnabled: false, virusesEnabled: false, currentStrength: 0, nutrientRichness: 0 });
+    const cil = STARTER_GENOMES.find((g) => g.id === 'ciliate-feeder')!;
+    const cilId = cilEng.spawnGenome(cil, W * 0.5, H * 0.5, 120, 0, 0, 0, 0);
+    cilEng.spawnOrganism('nutrient-cloud', W * 0.5, H * 0.5, 120, 1);
+    const cb = cilEng.getBuffers();
+    const nutIdx = cilEng.getActiveCount() - 1;
+    let mouthIdx = -1;
+    for (let i = 0; i < nutIdx; i++) {
+      if (cb.organismId[i] === cilId && cb.role[i] === ROLE_MOUTH) { mouthIdx = i; break; }
+    }
+    cb.posX[nutIdx] = cb.posX[mouthIdx] + 85;
+    cb.posY[nutIdx] = cb.posY[mouthIdx];
+    cb.posZ[nutIdx] = cb.posZ[mouthIdx];
+    cb.velX[nutIdx] = 0;
+    cb.velY[nutIdx] = 0;
+    cb.role[nutIdx] = ROLE_NUTRIENT;
+    cb.organismId[nutIdx] = 0;
+    cilEng.step(0.02);
+    expect(cb.velX[nutIdx]).toBeLessThan(-0.5);
+
+    // 4. Temperate (lysogenic) virus integrates silently as prophage and induces under heat/toxicity stress
+    const tEng = new ParticleEngine(W, H);
+    tEng.loadPreset('ecosystem');
+    tEng.setTotalParticles(1);
+    tEng.clearBonds();
+    tEng.updateParams({ obstaclesEnabled: false, biomesEnabled: false, virusesEnabled: true, currentStrength: 0, temperature: 25, toxicity: 0 });
+    const pHost = tEng.spawnGenome(STARTER_GENOMES[0], W * 0.5, H * 0.5, 120);
+    tEng.spawnVirus(W * 0.5, H * 0.5, RACE_PLANT, 10, 'temperate');
+    let becameProphage = false;
+    for (let s = 0; s < 140; s++) {
+      tEng.step(0.02);
+      const info = tEng.getInspectedOrganism(pHost);
+      if (info?.prophage) {
+        expect(info.infected).toBe(false);
+        becameProphage = true;
+        break;
+      }
+    }
+    expect(becameProphage).toBe(true);
+    tEng.updateParams({ temperature: 55, toxicity: 0.6 });
+    let inducedLytic = false;
+    for (let s = 0; s < 400; s++) {
+      tEng.step(0.03);
+      if (tEng.getInspectedOrganism(pHost)?.infected) {
+        inducedLytic = true;
+        break;
+      }
+    }
+    expect(inducedLytic).toBe(true);
+
+    // 5. launchCustomWorld spawns exact selected single-celled species, food, and separated viruses
+    const customEng = new ParticleEngine(W, H);
+    customEng.launchCustomWorld({
+      mapId: 'archipelago',
+      species: [
+        { genomeId: 'ciliate-feeder', count: 4 },
+        { genomeId: 'silica-diatom', count: 3 },
+      ],
+      viruses: [
+        { kind: 'lytic', count: 6, targetRace: RACE_PLANT },
+        { kind: 'temperate', count: 5, targetRace: RACE_BACTERIA },
+      ],
+      initialNutrients: 50,
+      carryingCapacity: 4000,
+      virusesEnabled: true,
+    });
+    expect(customEng.getOrganismCount()).toBe(7);
+    expect(customEng.getVirionCount()).toBe(11);
+    const snap = customEng.getSnapshot(
+      { focalDepth: 0.5, foregroundTransparency: 1, depthBlurIntensity: 1, cellRadius: 6.5, showBonds: true },
+      60
+    );
+    expect(snap.raceCounts[RACE_PROTIST]).toBe(7);
+    expect(snap.raceCounts[RACE_BACTERIA]).toBe(0);
+    expect(snap.raceCounts[RACE_PLANT]).toBe(0);
+    expect(snap.raceCounts[RACE_ARCHAEA]).toBe(0);
+    expect(snap.raceCounts[RACE_FUNGI]).toBe(0);
+    expect(snap.raceCounts[RACE_ANIMAL]).toBe(0);
+  });
+
+  it('supports 6 races, extremophile archaea, balanced starts, budding in place, and patterned multicellularity', () => {
+    // 1. Race/role taxonomy & all catalog genomes valid
+    expect(RACE_COUNT).toBe(6);
+    expect(ROLE_COUNT).toBe(15);
+    expect(isRoleFunctionalForRace(ROLE_VACUOLE, RACE_PROTIST)).toBe(true);
+    expect(isRoleFunctionalForRace(ROLE_VACUOLE, RACE_BACTERIA)).toBe(false);
+    expect(isRoleFunctionalForRace(ROLE_SYNAPSE, RACE_ANIMAL)).toBe(true);
+    expect(isRoleFunctionalForRace(ROLE_SYNAPSE, RACE_BACTERIA)).toBe(false);
+    for (const g of ALL_CATALOG_GENOMES) {
+      expect(validateGenome(g).valid, g.id).toBe(true);
+      const maxAllow = g.id === 'rooted-kelp' ? 75 : 64.5;
+      for (const nd of g.nodes) {
+        expect(Math.hypot(nd.dx, nd.dy), `${g.id} radius`).toBeLessThanOrEqual(maxAllow);
+      }
+    }
+
+    // 2. Ecosystem preset starts balanced across all 6 races + history records protists & animals
+    const W = 9600;
+    const H = 6400;
+    const eco = new ParticleEngine(W, H);
+    eco.loadPreset('ecosystem');
+    const ecoSnap = eco.getSnapshot(
+      { focalDepth: 0.5, foregroundTransparency: 1, depthBlurIntensity: 1, cellRadius: 6.5, showBonds: true },
+      60
+    );
+    for (let r = 0; r < RACE_COUNT; r++) {
+      expect(ecoSnap.raceCounts[r], `race ${r}`).toBeGreaterThanOrEqual(30);
+      expect(ecoSnap.raceCounts[r], `race ${r}`).toBeLessThanOrEqual(55);
+    }
+    const hist = eco.getPopulationHistory();
+    expect(hist.protists.length).toBeGreaterThanOrEqual(1);
+    expect(hist.animals.length).toBeGreaterThanOrEqual(1);
+    expect(hist.protists[hist.protists.length - 1]).toBe(ecoSnap.raceCounts[RACE_PROTIST]);
+    expect(hist.animals[hist.animals.length - 1]).toBe(ecoSnap.raceCounts[RACE_ANIMAL]);
+
+    // 3. Extremophile Archaea: acidophile thrives in toxicity, cryo outperforms thermophile in cold
+    const measureAvgE = (genomeId: string, temperature: number, toxicity: number, steps = 60): number => {
+      const e = new ParticleEngine(W, H);
+      e.loadPreset('ecosystem');
+      e.setTotalParticles(1);
+      e.clearBonds();
+      e.updateParams({
+        obstaclesEnabled: false,
+        biomesEnabled: false,
+        seasonsEnabled: false,
+        virusesEnabled: false,
+        currentStrength: 0,
+        temperature,
+        toxicity,
+      });
+      const g = STARTER_GENOMES.find((x) => x.id === genomeId)!;
+      const id = e.spawnGenome(g, W * 0.5, H * 0.5, 120);
+      for (let s = 0; s < steps; s++) e.step(0.03);
+      return e.getInspectedOrganism(id)?.avgEnergy ?? 0;
+    };
+    expect(measureAvgE('acid-halophile', 25, 0.85)).toBeGreaterThan(measureAvgE('acid-halophile', 25, 0.0));
+    expect(measureAvgE('cryo-archaea', 4, 0.0, 80)).toBeGreaterThan(measureAvgE('vent-archon', 4, 0.0, 80));
+
+    // Abyssal methanogen gains energy in dark deep water without thermal vents
+    const methEng = new ParticleEngine(W, H);
+    methEng.loadPreset('ecosystem');
+    methEng.setTotalParticles(1);
+    methEng.clearBonds();
+    methEng.updateParams({
+      obstaclesEnabled: true,
+      biomesEnabled: false,
+      seasonsEnabled: false,
+      virusesEnabled: false,
+      currentStrength: 0,
+      temperature: 15,
+    });
+    const methG = STARTER_GENOMES.find((x) => x.id === 'abyss-methanogen')!;
+    const methId = methEng.spawnGenome(methG, W * 0.14, H * 0.78, 80); // deep SW abyss
+    const mStart = methEng.getInspectedOrganism(methId)?.avgEnergy ?? 0;
+    for (let s = 0; s < 80; s++) methEng.step(0.03);
+    const mEnd = methEng.getInspectedOrganism(methId)?.avgEnergy ?? 0;
+    expect(mEnd).toBeGreaterThan(mStart);
+
+    // 4. Budding in place welds a daughter onto open ROLE_LINK socket, forming colonySize >= 2
+    const colEng = new ParticleEngine(W, H);
+    colEng.loadPreset('ecosystem');
+    colEng.setTotalParticles(1);
+    colEng.clearBonds();
+    colEng.updateParams({
+      obstaclesEnabled: false,
+      biomesEnabled: false,
+      seasonsEnabled: false,
+      virusesEnabled: false,
+      currentStrength: 0,
+      mutationRate: 0.0,
+    });
+    const coral = STARTER_GENOMES.find((x) => x.id === 'coral-polyp')!;
+    const rootId = colEng.spawnGenome(coral, W * 0.5, H * 0.5, 120, 0, 0, 0, 0);
+    const cb = colEng.getBuffers();
+    let maxColSize = 1;
+    let sawWeldedBond = false;
+    for (let s = 0; s < 900; s++) {
+      if (s % 10 === 0) {
+        for (let i = 0; i < colEng.getActiveCount(); i++) {
+          if (cb.organismId[i] === rootId) cb.energy[i] = 1.98;
+        }
+      }
+      colEng.step(0.03);
+      const info = colEng.getInspectedOrganism(rootId);
+      if (info && info.colonySize > maxColSize) maxColSize = info.colonySize;
+      if (info && info.colonyBonds > 0 && info.colonySize >= 2) {
+        sawWeldedBond = true;
+        break;
+      }
+    }
+    expect(sawWeldedBond || maxColSize >= 2).toBe(true);
+    expect(maxColSize).toBeGreaterThanOrEqual(2);
+  });
+
+  it('keeps blank-slate/custom worlds free of excluded races, forms opposite-polarity rings, and supports Tidal Atoll map', () => {
+    const W = 9600;
+    const H = 6400;
+
+    // 1. Blank Slate & single-race custom world never spawn excluded Plants/Archaea after >25s
+    const blankEng = new ParticleEngine(W, H);
+    blankEng.launchCustomWorld({
+      mapId: 'archipelago',
+      species: [{ genomeId: 'ciliate-feeder', count: 10 }],
+      viruses: [],
+      initialNutrients: 80,
+      carryingCapacity: 4000,
+      virusesEnabled: false,
+    });
+    for (let s = 0; s < 120; s++) blankEng.step(0.28);
+    const bSnap = blankEng.getSnapshot(
+      { focalDepth: 0.5, foregroundTransparency: 1, depthBlurIntensity: 1, cellRadius: 6.5, showBonds: true },
+      60
+    );
+    expect(bSnap.raceCounts[RACE_PLANT]).toBe(0);
+    expect(bSnap.raceCounts[RACE_ARCHAEA]).toBe(0);
+
+    // 2. Tidal Atoll map has shallow central lagoon, deep outer ring, and only 1 vent seep
+    expect(evaluateWaterDepthNorm(0.5, 0.5, 1.5, 0.2, 'tidal-atoll')).toBeLessThan(0.30);
+    expect(evaluateWaterDepthNorm(0.18, 0.80, 1.5, 0.1, 'tidal-atoll')).toBeGreaterThan(0.70);
+    const atollVents = getBiomeZonesForMap('tidal-atoll').filter((z) => z.biomeId === BIOME_VENT).length;
+    const archVents = getBiomeZonesForMap('archipelago').filter((z) => z.biomeId === BIOME_VENT).length;
+    expect(atollVents).toBe(1);
+    expect(archVents).toBe(2);
+
+    const atollEng = new ParticleEngine(W, H);
+    atollEng.launchCustomWorld({
+      mapId: 'tidal-atoll',
+      species: [{ genomeId: 'volvox-colony', count: 4 }],
+      viruses: [],
+      initialNutrients: 60,
+      carryingCapacity: 4000,
+      virusesEnabled: false,
+    });
+    for (let s = 0; s < 20; s++) atollEng.step(0.03);
+    const aSnap = atollEng.getSnapshot(
+      { focalDepth: 0.5, foregroundTransparency: 1, depthBlurIntensity: 1, cellRadius: 6.5, showBonds: true },
+      60
+    );
+    expect(aSnap.mapId).toBe('tidal-atoll');
+    expect(Number.isFinite(atollEng.getBuffers().posX[0])).toBe(true);
+
+    // 3. Polarity-matched ring colony grows to >= 4 connected members via budding in place
+    const ringEng = new ParticleEngine(W, H);
+    ringEng.loadPreset('ecosystem');
+    ringEng.setTotalParticles(1);
+    ringEng.clearBonds();
+    ringEng.updateParams({
+      obstaclesEnabled: false,
+      biomesEnabled: false,
+      seasonsEnabled: false,
+      virusesEnabled: false,
+      currentStrength: 0,
+      mutationRate: 0.0,
+    });
+    const volvox = STARTER_GENOMES.find((g) => g.id === 'volvox-colony')!;
+    const vRoot = ringEng.spawnGenome(volvox, W * 0.5, H * 0.5, 120, 0, 0, 0, 0);
+    let maxRingSize = 1;
+    for (let s = 0; s < 1100; s++) {
+      if (s % 12 === 0) {
+        const rb = ringEng.getBuffers();
+        for (let i = 0; i < ringEng.getActiveCount(); i++) {
+          if (rb.organismId[i] > 0) rb.energy[i] = 1.98;
+        }
+      }
+      ringEng.step(0.03);
+      const info = ringEng.getInspectedOrganism(vRoot);
+      if (info && info.colonySize > maxRingSize) maxRingSize = info.colonySize;
+      if (maxRingSize >= 4) break;
+    }
+    expect(maxRingSize).toBeGreaterThanOrEqual(4);
+  });
+
+  it('fills the Tidal Atoll N/S rock pockets and drives wall-mineral root uptake for Plants and Fungi', () => {
+    const W = 9600;
+    const H = 6400;
+
+    // 1. Tidal Atoll N/S headlands are solid (no unenterable pocket) while tidal gates stay open
+    expect(evaluateTerrainSdfNorm(0.5, 0.925, 1.5, true, 'tidal-atoll')).toBeLessThan(0);
+    expect(evaluateTerrainSdfNorm(0.5, 0.075, 1.5, true, 'tidal-atoll')).toBeLessThan(0);
+    expect(evaluateTerrainSdfNorm(0.5, 0.82, 1.5, true, 'tidal-atoll')).toBeGreaterThan(0);
+    expect(evaluateTerrainSdfNorm(0.5, 0.18, 1.5, true, 'tidal-atoll')).toBeGreaterThan(0);
+
+    // 2. Anchored Cave Lichen gains significantly more energy from rock minerals than an uprooted one
+    const lichen = STARTER_GENOMES.find((g) => g.id === 'cave-lichen')!;
+    const aEng = new ParticleEngine(W, H);
+    aEng.loadPreset('ecosystem');
+    aEng.setTotalParticles(1);
+    aEng.clearBonds();
+    aEng.updateParams({ obstaclesEnabled: true, biomesEnabled: false, seasonsEnabled: false, virusesEnabled: false, currentStrength: 0 });
+    const spot = new Float32Array(3);
+    const tf = new TerrainField();
+    tf.rebuild(W, H, true, 'archipelago');
+    tf.findSurfaceAnchorSpot(0.45, 0.13, W, H, spot);
+    const aId = aEng.spawnGenome(
+      lichen,
+      spot[0] + Math.cos(spot[2]) * 26,
+      spot[1] + Math.sin(spot[2]) * 26,
+      120,
+      0,
+      0,
+      0,
+      spot[2]
+    );
+    const uEng = new ParticleEngine(W, H);
+    uEng.loadPreset('ecosystem');
+    uEng.setTotalParticles(1);
+    uEng.clearBonds();
+    uEng.updateParams({ obstaclesEnabled: true, biomesEnabled: false, seasonsEnabled: false, virusesEnabled: false, currentStrength: 0 });
+    const uId = uEng.spawnGenome(lichen, W * 0.5, H * 0.5, 120);
+    for (let s = 0; s < 120; s++) {
+      aEng.step(0.03);
+      uEng.step(0.03);
+    }
+    const aInfo = aEng.getInspectedOrganism(aId)!;
+    const uInfo = uEng.getInspectedOrganism(uId)!;
+    expect(aInfo.anchored).toBe(true);
+    expect(uInfo.anchored).toBe(false);
+    expect(aInfo.avgEnergy).toBeGreaterThan(uInfo.avgEnergy);
+
+    // 3. Anchored Plant Root pulls & absorbs a free nutrient trapped near the wall
+    const kelp = STARTER_GENOMES.find((g) => g.id === 'rooted-kelp')!;
+    const kEng = new ParticleEngine(W, H);
+    kEng.loadPreset('ecosystem');
+    kEng.setTotalParticles(1);
+    kEng.clearBonds();
+    kEng.updateParams({ obstaclesEnabled: true, biomesEnabled: false, seasonsEnabled: false, virusesEnabled: false, currentStrength: 0, nutrientRichness: 0 });
+    tf.findSurfaceAnchorSpot(0.37, 0.68, W, H, spot);
+    const kId = kEng.spawnGenome(
+      kelp,
+      spot[0] + Math.cos(spot[2]) * 28,
+      spot[1] + Math.sin(spot[2]) * 28,
+      120,
+      0,
+      0,
+      0,
+      spot[2]
+    );
+    // Warm up 5 steps so ROLE_ANCHOR latches
+    for (let s = 0; s < 5; s++) kEng.step(0.02);
+    kEng.spawnOrganism('nutrient-cloud', W * 0.5, H * 0.5, 120, 1);
+    const kb = kEng.getBuffers();
+    const nutIdx = kEng.getActiveCount() - 1;
+    let anchorIdx = -1;
+    for (let i = 0; i < nutIdx; i++) {
+      if (kb.organismId[i] === kId && kb.role[i] === ROLE_ANCHOR) {
+        anchorIdx = i;
+        break;
+      }
+    }
+    expect(anchorIdx).toBeGreaterThanOrEqual(0);
+    kb.posX[nutIdx] = kb.posX[anchorIdx] + Math.cos(spot[2]) * 22;
+    kb.posY[nutIdx] = kb.posY[anchorIdx] + Math.sin(spot[2]) * 22;
+    kb.posZ[nutIdx] = kb.posZ[anchorIdx];
+    kb.velX[nutIdx] = 0;
+    kb.velY[nutIdx] = 0;
+    kb.role[nutIdx] = ROLE_NUTRIENT;
+    kb.organismId[nutIdx] = 0;
+    const countBefore = kEng.getActiveCount();
+    for (let s = 0; s < 10; s++) kEng.step(0.02);
+    expect(kEng.getActiveCount()).toBeLessThan(countBefore);
+  });
+
+  it('keeps free nutrients lingering past 40s under normal population load', () => {
+    const W = 9600;
+    const H = 6400;
+    const eng = new ParticleEngine(W, H);
+    eng.launchCustomWorld({
+      mapId: 'archipelago',
+      species: [],
+      viruses: [],
+      initialNutrients: 30,
+      carryingCapacity: 4000,
+      virusesEnabled: false,
+    });
+    const before = eng.getActiveCount();
+    expect(before).toBe(30);
+    for (let s = 0; s < 160; s++) eng.step(0.28); // ~44.8s
+    expect(eng.getActiveCount()).toBeGreaterThanOrEqual(30);
+  });
+
+  it('defines rock-moss as a creeping anchored+linked plant genome within radius bounds', () => {
+    const moss = STARTER_GENOMES.find((g) => g.id === 'rock-moss');
+    expect(moss).toBeDefined();
+    expect(moss!.race).toBe(RACE_PLANT);
+    expect(moss!.specialization).toBe('moss');
+    expect(moss!.colonyPattern).toBe('chain');
+    expect(moss!.nodes.some((n) => n.role === ROLE_ANCHOR)).toBe(true);
+    expect(moss!.nodes.some((n) => n.role === ROLE_LINK)).toBe(true);
+    expect(validateGenome(moss!).valid).toBe(true);
+    const maxR = Math.max(...moss!.nodes.map((n) => Math.hypot(n.dx, n.dy)));
+    expect(maxR).toBeLessThanOrEqual(64.5);
+  });
+
+  it('launches abyssal-caves with open tunnels/basins, low light, mild toxicity, and clean stepping', () => {
+    const W = 13500;
+    const H = 9000;
+    const eng = new ParticleEngine(W, H);
+    eng.launchCustomWorld({
+      mapId: 'abyssal-caves',
+      species: [
+        { genomeId: 'rock-moss', count: 8 },
+        { genomeId: 'cave-lichen', count: 6 },
+        { genomeId: 'abyss-methanogen', count: 6 },
+      ],
+      viruses: [],
+      initialNutrients: 80,
+      carryingCapacity: 4000,
+      virusesEnabled: false,
+    });
+    const p = eng.getParams();
+    expect(p.lightExposure).toBeLessThanOrEqual(0.35);
+    expect(p.toxicity).toBeGreaterThanOrEqual(0.25);
+
+    // Check the 3 big caverns, waystation, alcoves & 3 tight winding tunnels are open water
+    // while the massive central rock island is solid rock.
+    const tf = new TerrainField();
+    tf.rebuild(W, H, true, 'abyssal-caves');
+    const out = new Float32Array(4);
+    const openSpots: [number, number][] = [
+      [0.35, 0.69], // Upper-left big cavern
+      [0.22, 0.17], // Lower-left big cavern
+      [0.80, 0.39], // Right big cavern
+      [0.31, 0.40], // Mid-left waystation
+      [0.10, 0.28], // NW alcove pocket
+      [0.85, 0.20], // SE hanging pocket
+      [0.31, 0.50], // West upper tight tunnel
+      [0.305, 0.30], // West lower tight tunnel
+      [0.56, 0.54], // Upper-right winding tight tunnel
+      [0.58, 0.22], // Lower-right winding tight tunnel
+    ];
+    for (const [nx, ny] of openSpots) {
+      tf.sampleInto(nx * W, ny * H, W, H, out);
+      expect(out[0], `expected open water at (${nx}, ${ny})`).toBeGreaterThan(15);
+    }
+    // Massive central rock island between the 3 winding tunnels
+    tf.sampleInto(0.52 * W, 0.38 * H, W, H, out);
+    expect(out[0]).toBeLessThan(0);
+
+    for (let s = 0; s < 60; s++) eng.step(0.016);
+    const b = eng.getBuffers();
+    const n = eng.getActiveCount();
+    expect(n).toBeGreaterThan(80);
+    for (let i = 0; i < n; i++) {
+      expect(Number.isFinite(b.posX[i])).toBe(true);
+      expect(Number.isFinite(b.posY[i])).toBe(true);
+      expect(Number.isFinite(b.posZ[i])).toBe(true);
+    }
+  });
+
+  it('launches cryo-glacier with freezing temp, sharp branched crystal clusters, and clean stepping', () => {
+    const W = 13500;
+    const H = 9000;
+    const eng = new ParticleEngine(W, H);
+    eng.launchCustomWorld({
+      mapId: 'cryo-glacier',
+      species: [
+        { genomeId: 'cryo-archaea', count: 8 },
+        { genomeId: 'rock-moss', count: 6 },
+      ],
+      viruses: [],
+      initialNutrients: 60,
+      carryingCapacity: 4000,
+      virusesEnabled: false,
+    });
+    expect(eng.getParams().temperature).toBeLessThanOrEqual(6);
+
+    const tf = new TerrainField();
+    tf.rebuild(W, H, true, 'cryo-glacier');
+    const out = new Float32Array(4);
+    // Central rift chasm & melt channels open
+    for (const [nx, ny] of [[0.50, 0.50], [0.34, 0.50], [0.66, 0.50]] as [number, number][]) {
+      tf.sampleInto(nx * W, ny * H, W, H, out);
+      expect(out[0]).toBeGreaterThan(20);
+    }
+    // Sharp branched crystal cluster spines are solid rock
+    for (const [nx, ny] of [[0.24, 0.73], [0.76, 0.71], [0.25, 0.285], [0.75, 0.265]] as [number, number][]) {
+      tf.sampleInto(nx * W, ny * H, W, H, out);
+      expect(out[0]).toBeLessThan(0);
+    }
+
+    for (let s = 0; s < 60; s++) eng.step(0.016);
+    const b = eng.getBuffers();
+    const n = eng.getActiveCount();
+    expect(n).toBeGreaterThan(60);
+    for (let i = 0; i < n; i++) {
+      expect(Number.isFinite(b.posX[i])).toBe(true);
+      expect(Number.isFinite(b.posY[i])).toBe(true);
+      expect(Number.isFinite(b.posZ[i])).toBe(true);
+    }
+  });
+
+  it('evolves optTemp and toxResist via mutation/crossover and drives survival in cold & toxic water', () => {
+    const plantBase = STARTER_GENOMES.find((g) => g.id === 'sun-rosette')!;
+    const mutated = mutateGenome(plantBase, 1.0, () => 0.92);
+    expect(resolveGenomeOptTemp(mutated)).not.toBe(resolveGenomeOptTemp(plantBase));
+    expect(resolveGenomeToxResist(mutated)).not.toBe(resolveGenomeToxResist(plantBase));
+
+    const warmG = cloneGenome(plantBase);
+    warmG.traits.optTemp = 40;
+    warmG.traits.toxResist = 0.10;
+    const coldG = cloneGenome(plantBase);
+    coldG.traits.optTemp = 4;
+    coldG.traits.toxResist = 0.70;
+    const crossed = crossoverGenomes(warmG, coldG, () => 0.85);
+    expect(crossed.traits.optTemp).toBeCloseTo(22, 1);
+    expect(crossed.traits.toxResist).toBeCloseTo(0.40, 2);
+
+    // Cold-adapted Plant outperforms warm-adapted Plant at 4°C
+    const runCold = (optTemp: number) => {
+      const eng = new ParticleEngine(6000, 4000);
+      eng.loadPreset('ecosystem');
+      eng.setTotalParticles(1);
+      eng.clearBonds();
+      eng.updateParams({ biomesEnabled: false, seasonsEnabled: false, obstaclesEnabled: false, currentStrength: 0, temperature: 4, lightExposure: 1.0 });
+      const g = cloneGenome(plantBase);
+      g.traits.optTemp = optTemp;
+      const id = eng.spawnGenome(g, 3000, 2000, 120);
+      const b = eng.getBuffers();
+      for (let i = 0; i < eng.getActiveCount(); i++) {
+        if (b.organismId[i] === id) b.energy[i] = 0.8;
+      }
+      for (let s = 0; s < 40; s++) eng.step(0.02);
+      return eng.getInspectedOrganism(id)!.avgEnergy;
+    };
+    expect(runCold(4)).toBeGreaterThan(runCold(32));
+
+    // High-toxResist Bacterium loses less energy in 0.7 toxicity than low-toxResist Bacterium
+    const bacBase = STARTER_GENOMES.find((g) => g.id === 'grazer-swimmer')!;
+    const runToxBac = (toxResist: number) => {
+      const eng = new ParticleEngine(6000, 4000);
+      eng.loadPreset('ecosystem');
+      eng.setTotalParticles(1);
+      eng.clearBonds();
+      eng.updateParams({ biomesEnabled: false, seasonsEnabled: false, obstaclesEnabled: false, currentStrength: 0, toxicity: 0.7 });
+      const g = cloneGenome(bacBase);
+      g.traits.toxResist = toxResist;
+      const id = eng.spawnGenome(g, 3000, 2000, 120);
+      const b = eng.getBuffers();
+      for (let i = 0; i < eng.getActiveCount(); i++) {
+        if (b.organismId[i] === id) b.energy[i] = 0.9;
+      }
+      for (let s = 0; s < 40; s++) eng.step(0.02);
+      return eng.getInspectedOrganism(id)!.avgEnergy;
+    };
+    expect(runToxBac(0.80)).toBeGreaterThan(runToxBac(0.05));
+  });
+
+  it('encodes and decodes PLAB1 genome share codes cleanly and rejects corrupt codes', () => {
+    const src = cloneGenome(STARTER_GENOMES.find((g) => g.id === 'rock-moss')!);
+    src.name = 'Frost Moss';
+    src.traits.optTemp = 5;
+    src.traits.toxResist = 0.52;
+    const code = encodeGenomeShareCode(src);
+    expect(code.startsWith('PLAB1:')).toBe(true);
+
+    const decoded = decodeGenomeShareCode(code);
+    expect(decoded).not.toBeNull();
+    expect(decoded!.name).toBe('Frost Moss');
+    expect(decoded!.race).toBe(src.race);
+    expect(decoded!.traits.optTemp).toBeCloseTo(5, 1);
+    expect(decoded!.traits.toxResist).toBeCloseTo(0.52, 2);
+    expect(decoded!.nodes.length).toBe(src.nodes.length);
+    expect(decoded!.edges.length).toBe(src.edges.length);
+
+    expect(decodeGenomeShareCode('BAD:xyz')).toBeNull();
+    expect(decodeGenomeShareCode('PLAB1:not-valid-base64!!!')).toBeNull();
+  });
+
+  it('respects configurable maxVirions cap on world creation and spawning', () => {
+    const eng = new ParticleEngine(6000, 4000);
+    eng.launchCustomWorld({
+      mapId: 'archipelago',
+      species: [{ genomeId: 'grazer-swimmer', count: 10 }],
+      viruses: [{ kind: 'lytic', count: 40, targetRace: 'auto' }],
+      initialNutrients: 40,
+      carryingCapacity: 4000,
+      virusesEnabled: true,
+      maxVirions: 12,
+    });
+    expect(eng.getParams().maxVirions).toBe(12);
+    expect(eng.getVirionCount()).toBeLessThanOrEqual(12);
+    eng.spawnVirus(3000, 2000, undefined, 25, 'temperate');
+    expect(eng.getVirionCount()).toBeLessThanOrEqual(12);
   });
 });

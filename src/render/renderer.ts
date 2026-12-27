@@ -10,32 +10,38 @@ import bondVertSrc from './shaders/bond.vert.glsl?raw';
 import bondFragSrc from './shaders/bond.frag.glsl?raw';
 import cellVertSrc from './shaders/cell.vert.glsl?raw';
 import cellFragSrc from './shaders/cell.frag.glsl?raw';
+import virionVertSrc from './shaders/virion.vert.glsl?raw';
+import virionFragSrc from './shaders/virion.frag.glsl?raw';
 import {
   BG_AMBIENT_SPECK_RGB,
   BG_BASE_RGB,
   BG_CENTER_GLOW_RGB,
   BG_VIGNETTE_RGB,
   DOT_PALETTE_RGB,
+  isCommonOrganelleRole,
   RACE_MEMBRANE_RGB,
   resolveDotColorIndex,
 } from '../config/palette';
-import { BIOME_ZONE_DATA } from '../sim/biomes';
-import { TERRAIN_SEG_A_DATA, TERRAIN_SEG_R_DATA } from '../sim/terrain';
+import { getBiomeZoneDataForMap } from '../sim/biomes';
+import { getTerrainSegDataForMap, mapIdToCode, normalizeMapId } from '../sim/terrain';
 import {
   BITE_BURST_FLOATS,
   type BondBuffers,
   type BoundaryMode,
   type CameraState,
+  type MapId,
   MAX_BITE_BURSTS,
   MAX_BONDS,
   MAX_PARTICLES,
+  MAX_VIRIONS,
   type OpticsParams,
   type ParticleBuffers,
+  VIRION_FLOATS,
 } from '../sim/types';
 import { getViewSize } from './camera';
 
 const AMBIENT_SPECK_COUNT = 90;
-const INSTANCE_FLOATS = 5;
+const INSTANCE_FLOATS = 6;
 const BOND_VERTEX_FLOATS = 6; // x, y, z, r, g, b
 const HULL_TABLE_SIZE = 2048;
 const HULL_TABLE_MASK = HULL_TABLE_SIZE - 1;
@@ -316,6 +322,7 @@ export class WebGLRenderer {
   private readonly biteProgram: WebGLProgram;
   private readonly bondProgram: WebGLProgram;
   private readonly cellProgram: WebGLProgram;
+  private readonly virionProgram: WebGLProgram;
 
   private readonly quadVbo: WebGLBuffer;
   private readonly quadIbo: WebGLBuffer;
@@ -324,6 +331,7 @@ export class WebGLRenderer {
   private readonly biteVbo: WebGLBuffer;
   private readonly bondVbo: WebGLBuffer;
   private readonly cellInstanceVbo: WebGLBuffer;
+  private readonly virionVbo: WebGLBuffer;
 
   private readonly bgVao: WebGLVertexArrayObject;
   private readonly speckVao: WebGLVertexArrayObject;
@@ -331,6 +339,7 @@ export class WebGLRenderer {
   private readonly biteVao: WebGLVertexArrayObject;
   private readonly bondVao: WebGLVertexArrayObject;
   private readonly cellVao: WebGLVertexArrayObject;
+  private readonly virionVao: WebGLVertexArrayObject;
 
   private readonly bgUniforms: {
     camPos: WebGLUniformLocation | null;
@@ -339,9 +348,15 @@ export class WebGLRenderer {
     isWrap: WebGLUniformLocation | null;
     biomesEnabled: WebGLUniformLocation | null;
     obstaclesEnabled: WebGLUniformLocation | null;
+    mapId: WebGLUniformLocation | null;
+    biomeZones: WebGLUniformLocation | null;
+    terrainSegA: WebGLUniformLocation | null;
+    terrainSegR: WebGLUniformLocation | null;
     time: WebGLUniformLocation | null;
     envParams: WebGLUniformLocation | null;
+    highlightRace: WebGLUniformLocation | null;
   };
+  private lastUploadedMapId: MapId = 'archipelago';
 
   private readonly speckUniforms: {
     worldSize: WebGLUniformLocation | null;
@@ -357,6 +372,7 @@ export class WebGLRenderer {
     viewSize: WebGLUniformLocation | null;
     focalDepth: WebGLUniformLocation | null;
     fgTransparency: WebGLUniformLocation | null;
+    highlightRace: WebGLUniformLocation | null;
   };
 
   private readonly biteUniforms: {
@@ -386,6 +402,18 @@ export class WebGLRenderer {
     focalDepth: WebGLUniformLocation | null;
     fgTransparency: WebGLUniformLocation | null;
     depthBlurIntensity: WebGLUniformLocation | null;
+    highlightRace: WebGLUniformLocation | null;
+  };
+
+  private readonly virionUniforms: {
+    worldSize: WebGLUniformLocation | null;
+    worldDepth: WebGLUniformLocation | null;
+    camPos: WebGLUniformLocation | null;
+    viewSize: WebGLUniformLocation | null;
+    isWrap: WebGLUniformLocation | null;
+    focalDepth: WebGLUniformLocation | null;
+    time: WebGLUniformLocation | null;
+    highlightRace: WebGLUniformLocation | null;
   };
 
   private readonly sortIndices = new Int32Array(MAX_PARTICLES);
@@ -429,6 +457,7 @@ export class WebGLRenderer {
     this.biteProgram = createProgram(gl, biteVertSrc, biteFragSrc);
     this.bondProgram = createProgram(gl, bondVertSrc, bondFragSrc);
     this.cellProgram = createProgram(gl, cellVertSrc, cellFragSrc);
+    this.virionProgram = createProgram(gl, virionVertSrc, virionFragSrc);
 
     const quadVerts = new Float32Array([-1, -1, 1, -1, 1, 1, -1, 1]);
     const quadIndices = new Uint16Array([0, 1, 2, 0, 2, 3]);
@@ -440,12 +469,14 @@ export class WebGLRenderer {
     const biteVbo = gl.createBuffer();
     const bondVbo = gl.createBuffer();
     const cellInstanceVbo = gl.createBuffer();
+    const virionVbo = gl.createBuffer();
     const bgVao = gl.createVertexArray();
     const speckVao = gl.createVertexArray();
     const hullVao = gl.createVertexArray();
     const biteVao = gl.createVertexArray();
     const bondVao = gl.createVertexArray();
     const cellVao = gl.createVertexArray();
+    const virionVao = gl.createVertexArray();
 
     if (
       !quadVbo ||
@@ -455,12 +486,14 @@ export class WebGLRenderer {
       !biteVbo ||
       !bondVbo ||
       !cellInstanceVbo ||
+      !virionVbo ||
       !bgVao ||
       !speckVao ||
       !hullVao ||
       !biteVao ||
       !bondVao ||
-      !cellVao
+      !cellVao ||
+      !virionVao
     ) {
       throw new Error('Failed to allocate WebGL2 buffers or VAOs');
     }
@@ -472,12 +505,14 @@ export class WebGLRenderer {
     this.biteVbo = biteVbo;
     this.bondVbo = bondVbo;
     this.cellInstanceVbo = cellInstanceVbo;
+    this.virionVbo = virionVbo;
     this.bgVao = bgVao;
     this.speckVao = speckVao;
     this.hullVao = hullVao;
     this.biteVao = biteVao;
     this.bondVao = bondVao;
     this.cellVao = cellVao;
+    this.virionVao = virionVao;
 
     gl.bindBuffer(gl.ARRAY_BUFFER, this.quadVbo);
     gl.bufferData(gl.ARRAY_BUFFER, quadVerts, gl.STATIC_DRAW);
@@ -567,7 +602,7 @@ export class WebGLRenderer {
     gl.enableVertexAttribArray(1);
     gl.vertexAttribPointer(1, 3, gl.FLOAT, false, bondStride, 12);
 
-    // Particle Dot VAO (5 floats per instance: posX, posY, posZ, typeSlot, isBonded)
+    // Particle Dot VAO (6 floats per instance: posX, posY, posZ, typeSlot, highlight, raceTint)
     gl.bindBuffer(gl.ARRAY_BUFFER, this.cellInstanceVbo);
     gl.bufferData(gl.ARRAY_BUFFER, this.instanceData.byteLength, gl.DYNAMIC_DRAW);
 
@@ -590,6 +625,31 @@ export class WebGLRenderer {
     gl.vertexAttribPointer(3, 1, gl.FLOAT, false, stride, 16);
     gl.vertexAttribDivisor(3, 1);
 
+    gl.enableVertexAttribArray(4);
+    gl.vertexAttribPointer(4, 1, gl.FLOAT, false, stride, 20);
+    gl.vertexAttribDivisor(4, 1);
+
+    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, this.quadIbo);
+    gl.bindVertexArray(null);
+
+    // Acellular spiky hexagonal virions VAO (5 floats: x, y, z, targetRace, age)
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.virionVbo);
+    gl.bufferData(gl.ARRAY_BUFFER, MAX_VIRIONS * VIRION_FLOATS * 4, gl.DYNAMIC_DRAW);
+
+    gl.bindVertexArray(this.virionVao);
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.quadVbo);
+    gl.enableVertexAttribArray(0);
+    gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 8, 0);
+
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.virionVbo);
+    const virStride = VIRION_FLOATS * 4;
+    gl.enableVertexAttribArray(1);
+    gl.vertexAttribPointer(1, 3, gl.FLOAT, false, virStride, 0);
+    gl.vertexAttribDivisor(1, 1);
+    gl.enableVertexAttribArray(2);
+    gl.vertexAttribPointer(2, 2, gl.FLOAT, false, virStride, 12);
+    gl.vertexAttribDivisor(2, 1);
+
     gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, this.quadIbo);
     gl.bindVertexArray(null);
 
@@ -601,21 +661,19 @@ export class WebGLRenderer {
       gl.getUniformLocation(this.bgProgram, 'uBgCenterGlow'),
       BG_CENTER_GLOW_RGB
     );
-    gl.uniform4fv(
+    const bgZonesLoc =
       gl.getUniformLocation(this.bgProgram, 'uBiomeZones[0]') ??
-        gl.getUniformLocation(this.bgProgram, 'uBiomeZones'),
-      BIOME_ZONE_DATA
-    );
-    gl.uniform4fv(
+      gl.getUniformLocation(this.bgProgram, 'uBiomeZones');
+    const bgSegALoc =
       gl.getUniformLocation(this.bgProgram, 'uTerrainSegA[0]') ??
-        gl.getUniformLocation(this.bgProgram, 'uTerrainSegA'),
-      TERRAIN_SEG_A_DATA
-    );
-    gl.uniform1fv(
+      gl.getUniformLocation(this.bgProgram, 'uTerrainSegA');
+    const bgSegRLoc =
       gl.getUniformLocation(this.bgProgram, 'uTerrainSegR[0]') ??
-        gl.getUniformLocation(this.bgProgram, 'uTerrainSegR'),
-      TERRAIN_SEG_R_DATA
-    );
+      gl.getUniformLocation(this.bgProgram, 'uTerrainSegR');
+    const initSegs = getTerrainSegDataForMap('archipelago');
+    gl.uniform4fv(bgZonesLoc, getBiomeZoneDataForMap('archipelago'));
+    gl.uniform4fv(bgSegALoc, initSegs.segA);
+    gl.uniform1fv(bgSegRLoc, initSegs.segR);
     this.bgUniforms = {
       camPos: gl.getUniformLocation(this.bgProgram, 'uCamPos'),
       viewSize: gl.getUniformLocation(this.bgProgram, 'uViewSize'),
@@ -623,9 +681,15 @@ export class WebGLRenderer {
       isWrap: gl.getUniformLocation(this.bgProgram, 'uIsWrap'),
       biomesEnabled: gl.getUniformLocation(this.bgProgram, 'uBiomesEnabled'),
       obstaclesEnabled: gl.getUniformLocation(this.bgProgram, 'uObstaclesEnabled'),
+      mapId: gl.getUniformLocation(this.bgProgram, 'uMapId'),
+      biomeZones: bgZonesLoc,
+      terrainSegA: bgSegALoc,
+      terrainSegR: bgSegRLoc,
       time: gl.getUniformLocation(this.bgProgram, 'uTime'),
       envParams: gl.getUniformLocation(this.bgProgram, 'uEnvParams'),
+      highlightRace: gl.getUniformLocation(this.bgProgram, 'uHighlightRace'),
     };
+    gl.uniform1f(this.bgUniforms.mapId, 0);
 
     // Static speck uniforms + cached dynamic locations
     gl.useProgram(this.speckProgram);
@@ -655,6 +719,7 @@ export class WebGLRenderer {
       viewSize: gl.getUniformLocation(this.hullProgram, 'uViewSize'),
       focalDepth: gl.getUniformLocation(this.hullProgram, 'uFocalDepth'),
       fgTransparency: gl.getUniformLocation(this.hullProgram, 'uFgTransparency'),
+      highlightRace: gl.getUniformLocation(this.hullProgram, 'uHighlightRace'),
     };
 
     // Cached dynamic bite-burst uniforms
@@ -687,6 +752,11 @@ export class WebGLRenderer {
         gl.getUniformLocation(this.cellProgram, 'uMembraneColors'),
       DOT_PALETTE_RGB
     );
+    gl.uniform3fv(
+      gl.getUniformLocation(this.cellProgram, 'uRaceColors[0]') ??
+        gl.getUniformLocation(this.cellProgram, 'uRaceColors'),
+      RACE_MEMBRANE_RGB
+    );
 
     this.cellUniforms = {
       worldSize: gl.getUniformLocation(this.cellProgram, 'uWorldSize'),
@@ -701,6 +771,24 @@ export class WebGLRenderer {
         this.cellProgram,
         'uDepthBlurIntensity'
       ),
+      highlightRace: gl.getUniformLocation(this.cellProgram, 'uHighlightRace'),
+    };
+
+    gl.useProgram(this.virionProgram);
+    gl.uniform3fv(
+      gl.getUniformLocation(this.virionProgram, 'uRaceColors[0]') ??
+        gl.getUniformLocation(this.virionProgram, 'uRaceColors'),
+      RACE_MEMBRANE_RGB
+    );
+    this.virionUniforms = {
+      worldSize: gl.getUniformLocation(this.virionProgram, 'uWorldSize'),
+      worldDepth: gl.getUniformLocation(this.virionProgram, 'uWorldDepth'),
+      camPos: gl.getUniformLocation(this.virionProgram, 'uCamPos'),
+      viewSize: gl.getUniformLocation(this.virionProgram, 'uViewSize'),
+      isWrap: gl.getUniformLocation(this.virionProgram, 'uIsWrap'),
+      focalDepth: gl.getUniformLocation(this.virionProgram, 'uFocalDepth'),
+      time: gl.getUniformLocation(this.virionProgram, 'uTime'),
+      highlightRace: gl.getUniformLocation(this.virionProgram, 'uHighlightRace'),
     };
   }
 
@@ -738,14 +826,20 @@ export class WebGLRenderer {
       lightExposure: number;
       toxicity: number;
       obstaclesEnabled?: boolean;
+      mapId?: MapId;
+      highlightedRace?: number;
     } = {
       temperature: 25,
       lightExposure: 1.0,
       toxicity: 0.0,
       obstaclesEnabled: false,
+      mapId: 'archipelago',
+      highlightedRace: -1,
     },
     biteBursts?: Float32Array,
-    biteBurstCount = 0
+    biteBurstCount = 0,
+    virions?: Float32Array,
+    virionCount = 0
   ): void {
     if (this.disposed) return;
     const gl = this.gl;
@@ -757,8 +851,21 @@ export class WebGLRenderer {
     gl.disable(gl.DEPTH_TEST);
 
     // 1. Background pass (midnight indigo + living biomes + world grid + bounds)
+    const activeMapId: MapId = normalizeMapId(envParams.mapId);
+    const hRace =
+      envParams.highlightedRace !== undefined && envParams.highlightedRace >= 0
+        ? envParams.highlightedRace
+        : -1.0;
     gl.disable(gl.BLEND);
     gl.useProgram(this.bgProgram);
+    if (activeMapId !== this.lastUploadedMapId) {
+      this.lastUploadedMapId = activeMapId;
+      const segs = getTerrainSegDataForMap(activeMapId);
+      gl.uniform1f(this.bgUniforms.mapId, mapIdToCode(activeMapId));
+      gl.uniform4fv(this.bgUniforms.biomeZones, getBiomeZoneDataForMap(activeMapId));
+      gl.uniform4fv(this.bgUniforms.terrainSegA, segs.segA);
+      gl.uniform1fv(this.bgUniforms.terrainSegR, segs.segR);
+    }
     gl.uniform2f(this.bgUniforms.camPos, camera.x, camera.y);
     gl.uniform2f(this.bgUniforms.viewSize, viewWidth, viewHeight);
     gl.uniform2f(this.bgUniforms.worldSize, worldWidth, worldHeight);
@@ -766,6 +873,7 @@ export class WebGLRenderer {
     gl.uniform1f(this.bgUniforms.biomesEnabled, biomesEnabled ? 1.0 : 0.0);
     gl.uniform1f(this.bgUniforms.obstaclesEnabled, envParams.obstaclesEnabled ? 1.0 : 0.0);
     gl.uniform1f(this.bgUniforms.time, timeSeconds);
+    gl.uniform1f(this.bgUniforms.highlightRace, hRace);
     gl.uniform3f(
       this.bgUniforms.envParams,
       envParams.temperature,
@@ -826,7 +934,7 @@ export class WebGLRenderer {
             tableKeys[h] = oid;
             tableSlot[h] = found;
             hullHead[found] = -1;
-            this.hullRace[found] = races[i] & 3;
+            this.hullRace[found] = races[i] < 6 ? races[i] : 0;
             this.hullFlash[found] = 0;
             this.hullEnergySum[found] = 0;
             this.hullDotCount[found] = 0;
@@ -840,7 +948,10 @@ export class WebGLRenderer {
         this.hullDotCount[found]++;
         this.hullEnergySum[found] += buffers.energy.length > i ? buffers.energy[i] : 0.85;
         if (grabMask && (grabMask[i] & 2) !== 0) {
-          this.hullFlash[found] = 1;
+          this.hullFlash[found] |= 1;
+        }
+        if (grabMask && (grabMask[i] & 4) !== 0) {
+          this.hullFlash[found] |= 2;
         }
       }
 
@@ -928,7 +1039,12 @@ export class WebGLRenderer {
           const raceVal = this.hullRace[s];
           const avgE = this.hullEnergySum[s] / this.hullDotCount[s];
           const energyLift = clamp((avgE - 0.90) / 0.50, 0, 1) * 0.45;
-          const flashVal = this.hullFlash[s] !== 0 ? 1.0 : energyLift;
+          const flashVal =
+            (this.hullFlash[s] & 1) !== 0
+              ? 1.0
+              : (this.hullFlash[s] & 2) !== 0
+                ? 0.62
+                : energyLift;
           let fIdx = vertCursor * HULL_VERTEX_FLOATS;
           for (let k = 0; k < hLen; k++) {
             const ia = outHull[k];
@@ -975,6 +1091,7 @@ export class WebGLRenderer {
           gl.uniform2f(this.hullUniforms.viewSize, viewWidth, viewHeight);
           gl.uniform1f(this.hullUniforms.focalDepth, optics.focalDepth);
           gl.uniform1f(this.hullUniforms.fgTransparency, optics.foregroundTransparency);
+          gl.uniform1f(this.hullUniforms.highlightRace, hRace);
           gl.bindVertexArray(this.hullVao);
           gl.drawArrays(gl.TRIANGLES, 0, vertCursor);
         }
@@ -1030,10 +1147,16 @@ export class WebGLRenderer {
             bl = 1.0;
           } else {
             // Intra-organism structural skeleton -> bright race hue
-            const rIdx = (13 + (buffers.race[a] & 3)) * 3;
+            const rIdx = (15 + (buffers.race[a] < 6 ? buffers.race[a] : 0)) * 3;
             r = DOT_PALETTE_RGB[rIdx] * 0.82 + 0.18;
             g = DOT_PALETTE_RGB[rIdx + 1] * 0.82 + 0.18;
             bl = DOT_PALETTE_RGB[rIdx + 2] * 0.82 + 0.18;
+          }
+          if (hRace >= 0 && buffers.race[a] !== hRace && buffers.race[b] !== hRace) {
+            const luma = r * 0.299 + g * 0.587 + bl * 0.114;
+            r = (r * 0.2 + luma * 0.8) * 0.15;
+            g = (g * 0.2 + luma * 0.8) * 0.15;
+            bl = (bl * 0.2 + luma * 0.8) * 0.15;
           }
         } else {
           const colorIdxA =
@@ -1140,6 +1263,14 @@ export class WebGLRenderer {
           );
           const m = grabMask ? grabMask[idx] : 0;
           this.instanceData[base + 4] = (m & 2) !== 0 ? 2.0 : (m & 1) !== 0 ? 1.0 : 0.0;
+          const rRole = buffers.role[idx];
+          const rRace = buffers.race[idx];
+          this.instanceData[base + 5] =
+            useRoles && buffers.organismId[idx] > 0 && rRace < 6
+              ? isCommonOrganelleRole(rRole)
+                ? 10.0 + rRace
+                : rRace
+              : -1.0;
         }
 
         gl.bindBuffer(gl.ARRAY_BUFFER, this.cellInstanceVbo);
@@ -1165,9 +1296,32 @@ export class WebGLRenderer {
           this.cellUniforms.depthBlurIntensity,
           optics.depthBlurIntensity
         );
+        gl.uniform1f(this.cellUniforms.highlightRace, hRace);
         gl.bindVertexArray(this.cellVao);
         gl.drawElementsInstanced(gl.TRIANGLES, 6, gl.UNSIGNED_SHORT, 0, visibleCount);
       }
+    }
+
+    // 4b. Acellular spiky hexagonal virions pass
+    if (virions && virionCount > 0) {
+      const vCount = Math.min(virionCount, MAX_VIRIONS);
+      gl.bindBuffer(gl.ARRAY_BUFFER, this.virionVbo);
+      gl.bufferSubData(
+        gl.ARRAY_BUFFER,
+        0,
+        virions.subarray(0, vCount * VIRION_FLOATS)
+      );
+      gl.useProgram(this.virionProgram);
+      gl.uniform2f(this.virionUniforms.worldSize, worldWidth, worldHeight);
+      gl.uniform1f(this.virionUniforms.worldDepth, worldDepth);
+      gl.uniform2f(this.virionUniforms.camPos, camera.x, camera.y);
+      gl.uniform2f(this.virionUniforms.viewSize, viewWidth, viewHeight);
+      gl.uniform1f(this.virionUniforms.isWrap, isWrap);
+      gl.uniform1f(this.virionUniforms.focalDepth, optics.focalDepth);
+      gl.uniform1f(this.virionUniforms.time, timeSeconds);
+      gl.uniform1f(this.virionUniforms.highlightRace, hRace);
+      gl.bindVertexArray(this.virionVao);
+      gl.drawElementsInstanced(gl.TRIANGLES, 6, gl.UNSIGNED_SHORT, 0, vCount);
     }
 
     // 5. Expanding bite / kill / armor shockwave bursts pass (on top of dots)
@@ -1202,6 +1356,7 @@ export class WebGLRenderer {
     gl.deleteVertexArray(this.biteVao);
     gl.deleteVertexArray(this.bondVao);
     gl.deleteVertexArray(this.cellVao);
+    gl.deleteVertexArray(this.virionVao);
     gl.deleteBuffer(this.quadVbo);
     gl.deleteBuffer(this.quadIbo);
     gl.deleteBuffer(this.speckInstanceVbo);
@@ -1209,11 +1364,13 @@ export class WebGLRenderer {
     gl.deleteBuffer(this.biteVbo);
     gl.deleteBuffer(this.bondVbo);
     gl.deleteBuffer(this.cellInstanceVbo);
+    gl.deleteBuffer(this.virionVbo);
     gl.deleteProgram(this.bgProgram);
     gl.deleteProgram(this.speckProgram);
     gl.deleteProgram(this.hullProgram);
     gl.deleteProgram(this.biteProgram);
     gl.deleteProgram(this.bondProgram);
     gl.deleteProgram(this.cellProgram);
+    gl.deleteProgram(this.virionProgram);
   }
 }

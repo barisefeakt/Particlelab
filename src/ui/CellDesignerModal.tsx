@@ -1,14 +1,26 @@
-import React, { useMemo, useState } from 'react';
-import { DOT_PALETTE_HEX, resolveDotColorIndex, ROLE_PALETTE } from '../config/palette';
+import React, { useMemo, useRef, useState } from 'react';
+import {
+  blendHex,
+  DOT_PALETTE_HEX,
+  isCommonOrganelleRole,
+  resolveDotColorIndex,
+  ROLE_PALETTE,
+} from '../config/palette';
 import {
   autoBraceGenome,
   cloneGenome,
   computeGenomeMetabolism,
   resolveGenomeBrain,
+  resolveGenomeOptTemp,
+  resolveGenomeToxResist,
   STARTER_GENOMES,
   validateGenome,
 } from '../sim/genome';
-import { ROLE_DESCRIPTIONS, ROLE_LABELS } from '../sim/organisms';
+import {
+  decodeGenomeShareCode,
+  encodeGenomeShareCode,
+} from '../platform/storage';
+import { ROLE_DESCRIPTIONS } from '../sim/organisms';
 import { isRoleFunctionalForRace, RACES } from '../sim/races';
 import {
   type GenomeEdge,
@@ -17,6 +29,7 @@ import {
   ROLE_CORE,
   ROLE_MEMBRANE,
 } from '../sim/types';
+import { InfoTip } from './InfoTip';
 
 export interface CellDesignerModalProps {
   initialGenome: OrganismGenome | null;
@@ -26,25 +39,35 @@ export interface CellDesignerModalProps {
   onSpawn: (genome: OrganismGenome, count: number) => void;
 }
 
-type DesignerTool = 'place' | 'bond' | 'delete';
+type DesignerTool = 'place' | 'bond' | 'cut' | 'delete';
 
-const PLACEABLE_ROLES = [4, 2, 0, 1, 3, 6, 11, 12, 7, 8, 9, 10] as const;
+const PLACEABLE_ROLES = [4, 2, 0, 1, 3, 6, 11, 12, 7, 8, 9, 10, 13, 14] as const;
 
 const SVG_W = 360;
 const SVG_H = 260;
-const VIEW_SCALE = 2.4; // world units -> px
+const VIEW_SCALE = 2.4; // world units -> px at zoom=1
 
-function toSvgX(dx: number): number {
-  return SVG_W * 0.5 + dx * VIEW_SCALE;
-}
-function toSvgY(dy: number): number {
-  return SVG_H * 0.5 - dy * VIEW_SCALE;
-}
-function fromSvgX(sx: number): number {
-  return Math.round((sx - SVG_W * 0.5) / VIEW_SCALE);
-}
-function fromSvgY(sy: number): number {
-  return Math.round((SVG_H * 0.5 - sy) / VIEW_SCALE);
+function computeFitViewport(g: OrganismGenome): { zoom: number; pan: { x: number; y: number } } {
+  if (g.nodes.length === 0) return { zoom: 1.0, pan: { x: 0, y: 0 } };
+  let minX = Infinity;
+  let maxX = -Infinity;
+  let minY = Infinity;
+  let maxY = -Infinity;
+  for (const n of g.nodes) {
+    if (n.dx < minX) minX = n.dx;
+    if (n.dx > maxX) maxX = n.dx;
+    if (n.dy < minY) minY = n.dy;
+    if (n.dy > maxY) maxY = n.dy;
+  }
+  const cx = (minX + maxX) * 0.5;
+  const cy = (minY + maxY) * 0.5;
+  const spanX = Math.max(40, maxX - minX + 36);
+  const spanY = Math.max(40, maxY - minY + 36);
+  const fitZoom = Math.min(SVG_W / (spanX * VIEW_SCALE), SVG_H / (spanY * VIEW_SCALE));
+  return {
+    zoom: Math.max(0.55, Math.min(1.35, Math.round(fitZoom * 100) / 100)),
+    pan: { x: cx, y: cy },
+  };
 }
 
 function makeBlankGenome(race: RaceId = 3): OrganismGenome {
@@ -89,7 +112,54 @@ export const CellDesignerModal: React.FC<CellDesignerModalProps> = ({
   const [selectedRole, setSelectedRole] = useState<number>(ROLE_MEMBRANE);
   const [zLayer, setZLayer] = useState<number>(0);
   const [bondStart, setBondStart] = useState<number | null>(null);
+  const [hoveredEdgeIdx, setHoveredEdgeIdx] = useState<number | null>(null);
+  const [hoveredNodeIdx, setHoveredNodeIdx] = useState<number | null>(null);
   const [statusMsg, setStatusMsg] = useState<string>('');
+  const [importCode, setImportCode] = useState<string>('');
+
+  const initialFit = useMemo(() => computeFitViewport(genome), []); // eslint-disable-line react-hooks/exhaustive-deps
+  const [viewZoom, setViewZoom] = useState<number>(initialFit.zoom);
+  const [viewPan, setViewPan] = useState<{ x: number; y: number }>(initialFit.pan);
+  const [isPanning, setIsPanning] = useState<boolean>(false);
+
+  const svgRef = useRef<SVGSVGElement | null>(null);
+  const dragRef = useRef<{
+    kind: 'node' | 'pan';
+    nodeIdx: number;
+    startClientX: number;
+    startClientY: number;
+    startPanX: number;
+    startPanY: number;
+    moved: boolean;
+  } | null>(null);
+  const suppressClickRef = useRef<boolean>(false);
+
+  const scale = VIEW_SCALE * viewZoom;
+  const toSvgX = (dx: number): number => SVG_W * 0.5 + (dx - viewPan.x) * scale;
+  const toSvgY = (dy: number): number => SVG_H * 0.5 - (dy - viewPan.y) * scale;
+  const clientToWorld = (clientX: number, clientY: number, rect: DOMRect) => {
+    const sx = ((clientX - rect.left) / rect.width) * SVG_W;
+    const sy = ((clientY - rect.top) / rect.height) * SVG_H;
+    return {
+      dx: (sx - SVG_W * 0.5) / scale + viewPan.x,
+      dy: (SVG_H * 0.5 - sy) / scale + viewPan.y,
+    };
+  };
+
+  const clampCircle64 = (dx: number, dy: number): { dx: number; dy: number } => {
+    const r = Math.hypot(dx, dy);
+    if (r > 64) {
+      const s = 64 / r;
+      return { dx: Math.round(dx * s), dy: Math.round(dy * s) };
+    }
+    return { dx: Math.round(dx), dy: Math.round(dy) };
+  };
+
+  const fitView = (target: OrganismGenome) => {
+    const next = computeFitViewport(target);
+    setViewZoom(next.zoom);
+    setViewPan(next.pan);
+  };
 
   const validation = useMemo(() => validateGenome(genome), [genome]);
   const metab = useMemo(
@@ -104,21 +174,135 @@ export const CellDesignerModal: React.FC<CellDesignerModalProps> = ({
     c.id = tpl.isCustom ? tpl.id : `custom-${Date.now()}`;
     c.isCustom = true;
     setBondStart(null);
+    setHoveredEdgeIdx(null);
     setGenome(c);
+    fitView(c);
     setStatusMsg(`Loaded ${tpl.name}`);
   };
 
+  const removeEdge = (edgeIdx: number) => {
+    setHoveredEdgeIdx(null);
+    setGenome((prev) => ({
+      ...prev,
+      edges: prev.edges.filter((_, i) => i !== edgeIdx),
+    }));
+    setStatusMsg('Bond cut.');
+  };
+
+  const handleSvgPointerDown = (e: React.PointerEvent<SVGSVGElement>) => {
+    if (e.button === 1 || e.button === 2 || e.target === e.currentTarget || (e.target as Element).getAttribute('data-bg') === '1') {
+      dragRef.current = {
+        kind: 'pan',
+        nodeIdx: -1,
+        startClientX: e.clientX,
+        startClientY: e.clientY,
+        startPanX: viewPan.x,
+        startPanY: viewPan.y,
+        moved: false,
+      };
+      setIsPanning(true);
+    }
+  };
+
+  const handleNodePointerDown = (e: React.PointerEvent, idx: number) => {
+    if (e.button === 1 || e.button === 2) return;
+    e.stopPropagation();
+    dragRef.current = {
+      kind: 'node',
+      nodeIdx: idx,
+      startClientX: e.clientX,
+      startClientY: e.clientY,
+      startPanX: viewPan.x,
+      startPanY: viewPan.y,
+      moved: false,
+    };
+  };
+
+  const handleSvgPointerMove = (e: React.PointerEvent<SVGSVGElement>) => {
+    const drag = dragRef.current;
+    if (!drag) return;
+    const dist = Math.hypot(e.clientX - drag.startClientX, e.clientY - drag.startClientY);
+    if (!drag.moved && dist > 4) {
+      drag.moved = true;
+      try {
+        if (!e.currentTarget.hasPointerCapture(e.pointerId)) {
+          e.currentTarget.setPointerCapture(e.pointerId);
+        }
+      } catch {
+        // Ignore capture errors
+      }
+    }
+    if (!drag.moved) return;
+    const rect = e.currentTarget.getBoundingClientRect();
+    if (drag.kind === 'pan') {
+      const dSx = ((e.clientX - drag.startClientX) / rect.width) * SVG_W;
+      const dSy = ((e.clientY - drag.startClientY) / rect.height) * SVG_H;
+      setViewPan({
+        x: Math.max(-80, Math.min(80, drag.startPanX - dSx / scale)),
+        y: Math.max(-80, Math.min(80, drag.startPanY + dSy / scale)),
+      });
+    } else if (drag.kind === 'node') {
+      const raw = clientToWorld(e.clientX, e.clientY, rect);
+      const clamped = clampCircle64(raw.dx, raw.dy);
+      setGenome((prev) => {
+        const cur = prev.nodes[drag.nodeIdx];
+        if (!cur) return prev;
+        for (let j = 0; j < prev.nodes.length; j++) {
+          if (j === drag.nodeIdx) continue;
+          if (Math.hypot(clamped.dx - prev.nodes[j].dx, clamped.dy - prev.nodes[j].dy) < 11) {
+            return prev;
+          }
+        }
+        if (cur.dx === clamped.dx && cur.dy === clamped.dy) return prev;
+        const nextNodes = prev.nodes.map((n, i) =>
+          i === drag.nodeIdx ? { ...n, dx: clamped.dx, dy: clamped.dy } : n
+        );
+        return { ...prev, nodes: nextNodes };
+      });
+    }
+  };
+
+  const handleSvgPointerUp = (e: React.PointerEvent<SVGSVGElement>) => {
+    const drag = dragRef.current;
+    if (drag) {
+      if (drag.moved) {
+        suppressClickRef.current = true;
+      } else if (drag.kind === 'node' && drag.nodeIdx >= 0) {
+        suppressClickRef.current = true;
+        handleNodeTap(drag.nodeIdx);
+      }
+      dragRef.current = null;
+      setIsPanning(false);
+    }
+    try {
+      if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+        e.currentTarget.releasePointerCapture(e.pointerId);
+      }
+    } catch {
+      // Ignore release errors
+    }
+  };
+
+  const handleSvgWheel = (e: React.WheelEvent<SVGSVGElement>) => {
+    e.preventDefault();
+    setViewZoom((z) =>
+      Math.max(0.55, Math.min(2.2, Math.round(z * (e.deltaY < 0 ? 1.12 : 0.89) * 100) / 100))
+    );
+  };
+
   const handleSvgClick = (e: React.MouseEvent<SVGSVGElement>) => {
+    if (suppressClickRef.current) {
+      suppressClickRef.current = false;
+      return;
+    }
     if (tool !== 'place') return;
     if (genome.nodes.length >= 22) {
       setStatusMsg('Max 22 dots reached.');
       return;
     }
     const rect = e.currentTarget.getBoundingClientRect();
-    const sx = ((e.clientX - rect.left) / rect.width) * SVG_W;
-    const sy = ((e.clientY - rect.top) / rect.height) * SVG_H;
-    const dx = Math.max(-68, Math.min(68, fromSvgX(sx)));
-    const dy = Math.max(-48, Math.min(48, fromSvgY(sy)));
+    const raw = clientToWorld(e.clientX, e.clientY, rect);
+    const { dx, dy } = clampCircle64(raw.dx, raw.dy);
 
     // Auto-prevent exact overlap
     for (const n of genome.nodes) {
@@ -160,10 +344,11 @@ export const CellDesignerModal: React.FC<CellDesignerModalProps> = ({
     setStatusMsg('');
   };
 
-  const handleNodeClick = (e: React.MouseEvent, idx: number) => {
-    e.stopPropagation();
+  const handleNodeTap = (idx: number) => {
+    if (tool === 'cut') return;
     if (tool === 'delete') {
       setBondStart(null);
+      setHoveredNodeIdx(null);
       setGenome((prev) => {
         const nextNodes = prev.nodes.filter((_, i) => i !== idx);
         const nextEdges: GenomeEdge[] = [];
@@ -184,11 +369,16 @@ export const CellDesignerModal: React.FC<CellDesignerModalProps> = ({
     } else if (tool === 'bond') {
       if (bondStart === null) {
         setBondStart(idx);
+        setStatusMsg('Select a second dot to bond...');
       } else if (bondStart === idx) {
         setBondStart(null);
+        setStatusMsg('');
       } else {
         const lo = bondStart < idx ? bondStart : idx;
         const hi = bondStart < idx ? idx : bondStart;
+        const alreadyExists = genome.edges.some(
+          ([a, b]) => (a === lo && b === hi) || (a === hi && b === lo)
+        );
         setGenome((prev) => {
           const exists = prev.edges.some(([a, b]) => (a === lo && b === hi) || (a === hi && b === lo));
           const nextEdges = exists
@@ -197,6 +387,7 @@ export const CellDesignerModal: React.FC<CellDesignerModalProps> = ({
           return { ...prev, edges: nextEdges };
         });
         setBondStart(null);
+        setStatusMsg(alreadyExists ? 'Removed bond.' : 'Bonded dots.');
       }
     } else {
       // Clicking a node in place mode swaps its role to selectedRole
@@ -214,6 +405,15 @@ export const CellDesignerModal: React.FC<CellDesignerModalProps> = ({
         };
       });
     }
+  };
+
+  const handleNodeClick = (e: React.MouseEvent, idx: number) => {
+    e.stopPropagation();
+    if (suppressClickRef.current) {
+      suppressClickRef.current = false;
+      return;
+    }
+    handleNodeTap(idx);
   };
 
   const finalizedGenome = (): OrganismGenome => ({
@@ -313,7 +513,7 @@ export const CellDesignerModal: React.FC<CellDesignerModalProps> = ({
             </div>
 
             <div className="tool-row">
-              {(['place', 'bond', 'delete'] as const).map((t) => (
+              {(['place', 'bond', 'cut', 'delete'] as const).map((t) => (
                 <button
                   key={t}
                   type="button"
@@ -321,17 +521,31 @@ export const CellDesignerModal: React.FC<CellDesignerModalProps> = ({
                   onClick={() => {
                     setTool(t);
                     setBondStart(null);
+                    setHoveredEdgeIdx(null);
                   }}
                 >
-                  {t === 'place' ? 'Place / Paint' : t === 'bond' ? 'Wire Bond' : 'Delete Dot'}
+                  {t === 'place'
+                    ? 'Place'
+                    : t === 'bond'
+                      ? 'Bond'
+                      : t === 'cut'
+                        ? 'Cut'
+                        : 'Delete'}
                 </button>
               ))}
             </div>
 
             <svg
-              className="designer-canvas"
+              ref={svgRef}
+              className={`designer-canvas${isPanning ? ' is-panning' : tool === 'cut' ? ' is-cut' : ''}`}
               viewBox={`0 0 ${SVG_W} ${SVG_H}`}
               onClick={handleSvgClick}
+              onPointerDown={handleSvgPointerDown}
+              onPointerMove={handleSvgPointerMove}
+              onPointerUp={handleSvgPointerUp}
+              onPointerCancel={handleSvgPointerUp}
+              onWheel={handleSvgWheel}
+              onContextMenu={(e) => e.preventDefault()}
             >
               <defs>
                 <pattern id="designerGrid" width="24" height="24" patternUnits="userSpaceOnUse">
@@ -343,20 +557,31 @@ export const CellDesignerModal: React.FC<CellDesignerModalProps> = ({
                   />
                 </pattern>
               </defs>
-              <rect width={SVG_W} height={SVG_H} fill="url(#designerGrid)" />
+              <rect data-bg="1" width={SVG_W} height={SVG_H} fill="url(#designerGrid)" />
+              <circle
+                data-bg="1"
+                cx={toSvgX(0)}
+                cy={toSvgY(0)}
+                r={64 * scale}
+                fill="none"
+                stroke="rgba(56,189,248,0.14)"
+                strokeDasharray="3 4"
+              />
               <line
-                x1={SVG_W / 2}
+                data-bg="1"
+                x1={toSvgX(0)}
                 y1={0}
-                x2={SVG_W / 2}
+                x2={toSvgX(0)}
                 y2={SVG_H}
                 stroke="rgba(56,189,248,0.22)"
                 strokeDasharray="4 4"
               />
               <line
+                data-bg="1"
                 x1={0}
-                y1={SVG_H / 2}
+                y1={toSvgY(0)}
                 x2={SVG_W}
-                y2={SVG_H / 2}
+                y2={toSvgY(0)}
                 stroke="rgba(56,189,248,0.22)"
                 strokeDasharray="4 4"
               />
@@ -364,43 +589,162 @@ export const CellDesignerModal: React.FC<CellDesignerModalProps> = ({
                 const na = genome.nodes[a];
                 const nb = genome.nodes[b];
                 if (!na || !nb) return null;
+                const isCutHover = tool === 'cut' && hoveredEdgeIdx === idx;
                 return (
-                  <line
-                    key={`e-${idx}`}
-                    x1={toSvgX(na.dx)}
-                    y1={toSvgY(na.dy)}
-                    x2={toSvgX(nb.dx)}
-                    y2={toSvgY(nb.dy)}
-                    stroke="rgba(226,232,240,0.48)"
-                    strokeWidth="2"
-                  />
+                  <g key={`e-${idx}`}>
+                    <line
+                      x1={toSvgX(na.dx)}
+                      y1={toSvgY(na.dy)}
+                      x2={toSvgX(nb.dx)}
+                      y2={toSvgY(nb.dy)}
+                      stroke={isCutHover ? '#f43f5e' : 'rgba(226,232,240,0.48)'}
+                      strokeWidth={isCutHover ? 3.5 : 2}
+                    />
+                    {tool === 'cut' && (
+                      <line
+                        x1={toSvgX(na.dx)}
+                        y1={toSvgY(na.dy)}
+                        x2={toSvgX(nb.dx)}
+                        y2={toSvgY(nb.dy)}
+                        stroke="transparent"
+                        strokeWidth={12}
+                        style={{ cursor: 'pointer' }}
+                        onMouseEnter={() => setHoveredEdgeIdx(idx)}
+                        onMouseLeave={() => setHoveredEdgeIdx(null)}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          removeEdge(idx);
+                        }}
+                      />
+                    )}
+                  </g>
                 );
               })}
+              {tool === 'bond' &&
+                bondStart !== null &&
+                hoveredNodeIdx !== null &&
+                hoveredNodeIdx !== bondStart &&
+                genome.nodes[bondStart] &&
+                genome.nodes[hoveredNodeIdx] && (
+                  <line
+                    x1={toSvgX(genome.nodes[bondStart].dx)}
+                    y1={toSvgY(genome.nodes[bondStart].dy)}
+                    x2={toSvgX(genome.nodes[hoveredNodeIdx].dx)}
+                    y2={toSvgY(genome.nodes[hoveredNodeIdx].dy)}
+                    stroke="#38bdf8"
+                    strokeWidth={2.2}
+                    strokeDasharray="4 4"
+                    pointerEvents="none"
+                  />
+                )}
               {genome.nodes.map((n, idx) => {
-                const color =
+                const baseColor =
                   DOT_PALETTE_HEX[resolveDotColorIndex(n.role, genome.race, 1, true, n.role)] ??
                   '#ffffff';
+                const color = isCommonOrganelleRole(n.role)
+                  ? blendHex(baseColor, RACES[genome.race].accentHex, 0.38)
+                  : baseColor;
                 const isSelected = bondStart === idx;
+                const isHover = hoveredNodeIdx === idx;
                 const foreign = !isRoleFunctionalForRace(n.role, genome.race);
                 return (
                   <g
                     key={`n-${idx}`}
-                    style={{ cursor: 'pointer' }}
+                    style={{ cursor: tool === 'cut' ? 'grab' : 'pointer' }}
+                    onPointerDown={(e) => handleNodePointerDown(e, idx)}
                     onClick={(e) => handleNodeClick(e, idx)}
+                    onMouseEnter={() => setHoveredNodeIdx(idx)}
+                    onMouseLeave={() => setHoveredNodeIdx((cur) => (cur === idx ? null : cur))}
                   >
                     <circle
                       cx={toSvgX(n.dx)}
                       cy={toSvgY(n.dy)}
-                      r={isSelected ? 10 : 8}
+                      r={isSelected ? 10 : isHover ? 9.5 : 8}
                       fill={color}
-                      stroke={isSelected ? '#ffffff' : foreign ? '#fbbf24' : '#0f172a'}
-                      strokeWidth={isSelected ? 2.5 : foreign ? 2 : 1.5}
+                      stroke={isSelected || isHover ? '#ffffff' : foreign ? '#fbbf24' : '#0f172a'}
+                      strokeWidth={isSelected ? 2.5 : isHover ? 2.2 : foreign ? 2 : 1.5}
                       strokeDasharray={foreign ? '3 2' : undefined}
                     />
                   </g>
                 );
               })}
+              {hoveredNodeIdx !== null && genome.nodes[hoveredNodeIdx] && (() => {
+                const hn = genome.nodes[hoveredNodeIdx];
+                const entry = ROLE_PALETTE[hn.role];
+                const foreign = !isRoleFunctionalForRace(hn.role, genome.race);
+                const labelText = `${entry?.name ?? 'Dot'}${foreign ? ' *' : ''}`;
+                const boxW = Math.max(66, labelText.length * 6.8 + 24);
+                const boxH = 21;
+                const nx = toSvgX(hn.dx);
+                const ny = toSvgY(hn.dy);
+                const bx = Math.max(6, Math.min(SVG_W - boxW - 6, nx - boxW * 0.5));
+                const by = ny - 34 < 6 ? ny + 14 : ny - 34;
+                const baseColor =
+                  DOT_PALETTE_HEX[resolveDotColorIndex(hn.role, genome.race, 1, true, hn.role)] ??
+                  '#ffffff';
+                const dotCol = isCommonOrganelleRole(hn.role)
+                  ? blendHex(baseColor, RACES[genome.race].accentHex, 0.38)
+                  : baseColor;
+                return (
+                  <g pointerEvents="none">
+                    <rect
+                      x={bx}
+                      y={by}
+                      width={boxW}
+                      height={boxH}
+                      rx={6}
+                      fill="rgba(10, 14, 24, 0.94)"
+                      stroke="rgba(56, 189, 248, 0.48)"
+                      strokeWidth={1}
+                    />
+                    <circle cx={bx + 11} cy={by + boxH * 0.5} r={4} fill={dotCol} />
+                    <text
+                      x={bx + 20}
+                      y={by + boxH * 0.5 + 3.5}
+                      fill="#e2e8f0"
+                      fontSize="10.5"
+                      fontWeight="500"
+                      fontFamily="system-ui, -apple-system, sans-serif"
+                    >
+                      {labelText}
+                    </text>
+                  </g>
+                );
+              })()}
             </svg>
+
+            <div className="canvas-nav-row">
+              <InfoTip
+                text="Drag any dot to move it. Drag empty space to pan, scroll wheel to zoom."
+                label="Designer canvas help"
+              />
+              <div className="btn-row" style={{ gap: 3 }}>
+                <button
+                  type="button"
+                  className="btn btn-compact"
+                  title="Zoom out"
+                  onClick={() => setViewZoom((z) => Math.max(0.55, Math.round(z * 0.85 * 100) / 100))}
+                >
+                  &minus;
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-compact"
+                  title="Fit cell to viewport"
+                  onClick={() => fitView(genome)}
+                >
+                  Fit {Math.round(viewZoom * 100)}%
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-compact"
+                  title="Zoom in"
+                  onClick={() => setViewZoom((z) => Math.min(2.2, Math.round(z * 1.18 * 100) / 100))}
+                >
+                  +
+                </button>
+              </div>
+            </div>
 
             <div className="btn-row">
               <button
@@ -437,7 +781,6 @@ export const CellDesignerModal: React.FC<CellDesignerModalProps> = ({
                     key={rId}
                     type="button"
                     className={`species-chip${selectedRole === rId ? ' is-selected' : ''}`}
-                    title={`${ROLE_LABELS[rId]} — ${ROLE_DESCRIPTIONS[rId]}`}
                     onClick={() => {
                       setSelectedRole(rId);
                       setTool('place');
@@ -457,6 +800,7 @@ export const CellDesignerModal: React.FC<CellDesignerModalProps> = ({
                       {entry.name}
                       {foreign ? ' *' : ''}
                     </span>
+                    <InfoTip text={ROLE_DESCRIPTIONS[rId]} label={`${entry.name} info`} />
                   </button>
                 );
               })}
@@ -570,6 +914,62 @@ export const CellDesignerModal: React.FC<CellDesignerModalProps> = ({
                 />
               </div>
 
+              <div className="slider-field">
+                <div className="slider-label-row">
+                  <span className="slider-label">Preferred Temp</span>
+                  <span className="slider-value">{Math.round(resolveGenomeOptTemp(genome))}&deg;C</span>
+                </div>
+                <input
+                  type="range"
+                  className="slider-input"
+                  min={0}
+                  max={75}
+                  step={1}
+                  value={resolveGenomeOptTemp(genome)}
+                  onChange={(e) => {
+                    const ot = parseFloat(e.target.value);
+                    setGenome((prev) => {
+                      const nextTraits = { ...prev.traits, optTemp: ot };
+                      return {
+                        ...prev,
+                        traits: {
+                          ...nextTraits,
+                          metabolismMul: computeGenomeMetabolism(prev.nodes, nextTraits, prev.symbiontMask ?? 0),
+                        },
+                      };
+                    });
+                  }}
+                />
+              </div>
+
+              <div className="slider-field">
+                <div className="slider-label-row">
+                  <span className="slider-label">Toxin Resistance</span>
+                  <span className="slider-value">{Math.round(resolveGenomeToxResist(genome) * 100)}%</span>
+                </div>
+                <input
+                  type="range"
+                  className="slider-input"
+                  min={0}
+                  max={0.9}
+                  step={0.02}
+                  value={resolveGenomeToxResist(genome)}
+                  onChange={(e) => {
+                    const tr = parseFloat(e.target.value);
+                    setGenome((prev) => {
+                      const nextTraits = { ...prev.traits, toxResist: tr };
+                      return {
+                        ...prev,
+                        traits: {
+                          ...nextTraits,
+                          metabolismMul: computeGenomeMetabolism(prev.nodes, nextTraits, prev.symbiontMask ?? 0),
+                        },
+                      };
+                    });
+                  }}
+                />
+              </div>
+
               {(() => {
                 const brain = resolveGenomeBrain(genome);
                 const updateBrain = (k: keyof typeof brain, v: number) =>
@@ -649,7 +1049,56 @@ export const CellDesignerModal: React.FC<CellDesignerModalProps> = ({
             )}
             {statusMsg && <p className="matrix-hint">{statusMsg}</p>}
 
-            <div className="btn-row" style={{ marginTop: 'auto' }}>
+            <div className="btn-row" style={{ gap: 5, marginTop: 'auto' }}>
+              <input
+                type="text"
+                className="designer-input"
+                placeholder="Paste PLAB1:... share code"
+                value={importCode}
+                onChange={(e) => setImportCode(e.target.value)}
+                style={{ flex: 1, minWidth: 0, fontSize: 10 }}
+              />
+              <button
+                type="button"
+                className="btn btn-compact"
+                onClick={() => {
+                  const decoded = decodeGenomeShareCode(importCode);
+                  if (!decoded) {
+                    setStatusMsg('Invalid share code.');
+                    return;
+                  }
+                  loadTemplate(decoded);
+                  setImportCode('');
+                  setStatusMsg(`Loaded "${decoded.name}" from code`);
+                }}
+              >
+                Import
+              </button>
+              <button
+                type="button"
+                className="btn btn-compact"
+                disabled={!validation.valid}
+                onClick={() => {
+                  const code = encodeGenomeShareCode(finalizedGenome());
+                  if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+                    void navigator.clipboard.writeText(code).then(
+                      () => setStatusMsg('Copied share code!'),
+                      () => {
+                        setImportCode(code);
+                        setStatusMsg('Code placed in box (copy manually).');
+                      }
+                    );
+                  } else {
+                    setImportCode(code);
+                    setStatusMsg('Code placed in box.');
+                  }
+                }}
+              >
+                Share
+              </button>
+            </div>
+
+            <div className="btn-row">
               <button
                 type="button"
                 className="btn btn-compact btn-grow"

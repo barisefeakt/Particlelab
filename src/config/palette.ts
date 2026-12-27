@@ -150,6 +150,8 @@ const RAW_ROLE_COLORS: readonly { id: number; name: string; hex: string }[] = [
   { id: 10, name: 'Toxin', hex: '#22D3EE' },
   { id: 11, name: 'Root', hex: '#D9A066' },
   { id: 12, name: 'Link', hex: '#E2E8F0' },
+  { id: 13, name: 'Vacuole', hex: '#FDE047' },
+  { id: 14, name: 'Synapse', hex: '#F43F5E' },
 ];
 
 export const ROLE_PALETTE: readonly RoleColorEntry[] = RAW_ROLE_COLORS.map((entry) => ({
@@ -160,24 +162,28 @@ export const ROLE_PALETTE: readonly RoleColorEntry[] = RAW_ROLE_COLORS.map((entr
 export const ROLE_COLORS_RGB = new Float32Array(ROLE_PALETTE.flatMap((r) => r.rgb));
 
 // Race-tinted building-material colors (exact same hue per race, brighter shade for Core)
-// Indices 13..16 = Race Membrane (Plant, Archaea, Fungi, Bacteria)
+// Indices 15..20 = Race Membrane (Plant, Archaea, Fungi, Bacteria, Protist, Fauna)
 export const RACE_MEMBRANE_HEX: readonly string[] = [
   '#22C55E', // Plant: Emerald Green
   '#F97316', // Archaea: Volcanic Orange
   '#C084FC', // Fungi: Royal Violet
   '#38BDF8', // Bacteria: Electric Sky-Cyan
+  '#FACC15', // Protist: Sunburst Yellow
+  '#FB7185', // Fauna: Coral Rose
 ];
 
 export const RACE_MEMBRANE_RGB = new Float32Array(
   RACE_MEMBRANE_HEX.flatMap((h) => hexToRgb01(h))
 );
 
-// Indices 17..20 = Race Core (Plant, Archaea, Fungi, Bacteria)
+// Indices 21..26 = Race Core (Plant, Archaea, Fungi, Bacteria, Protist, Fauna)
 export const RACE_CORE_HEX: readonly string[] = [
   '#86EFAC', // Plant Core
   '#FDBA74', // Archaea Core
   '#E9D5FF', // Fungi Core
   '#BAE6FD', // Bacteria Core
+  '#FEF08A', // Protist Core
+  '#FECDD3', // Fauna Core
 ];
 
 export const DOT_PALETTE_HEX: readonly string[] = [
@@ -191,7 +197,7 @@ export const DOT_PALETTE_RGB = new Float32Array(
 );
 
 /**
- * Resolves the dot color index into DOT_PALETTE_HEX / DOT_PALETTE_RGB (0..20).
+ * Resolves the dot color index into DOT_PALETTE_HEX / DOT_PALETTE_RGB (0..26).
  * In Ecosystem mode (useRoles=true), living organism building materials
  * (Membrane & Core) are tinted to the organism's race hue while functional
  * and foreign-exclusive roles retain their distinct role colors.
@@ -204,11 +210,40 @@ export function resolveDotColorIndex(
   typeSlot: number
 ): number {
   if (!useRoles) {
-    return typeSlot < 0 ? 0 : typeSlot > 12 ? 12 : typeSlot;
+    return typeSlot < 0 ? 0 : typeSlot > 14 ? 14 : typeSlot;
   }
-  if (organismId > 0 && race >= 0 && race < 4) {
-    if (role === 2) return 13 + race; // ROLE_MEMBRANE
-    if (role === 4) return 17 + race; // ROLE_CORE
+  if (organismId > 0 && race >= 0 && race < 6) {
+    if (role === 2) return 15 + race; // ROLE_MEMBRANE
+    if (role === 4) return 21 + race; // ROLE_CORE
   }
-  return role < 0 ? 0 : role > 12 ? 12 : role;
+  return role < 0 ? 0 : role > 14 ? 14 : role;
+}
+
+/**
+ * Common structural/behavioral organelles present across all races
+ * (Muscle, Mouth, Sensor, Armor, Root/Anchor, Link). Slightly tinted toward
+ * the owning race hue so species remain readable from afar while exclusive
+ * and foreign endosymbiont organelles retain their pure vivid color.
+ */
+export function isCommonOrganelleRole(role: number): boolean {
+  return (
+    role === 0 ||
+    role === 1 ||
+    role === 3 ||
+    role === 6 ||
+    role === 11 ||
+    role === 12
+  );
+}
+
+/** Linearly blends two #RRGGBB hex colors (matches GLSL mix(a, b, t)). */
+export function blendHex(hexA: string, hexB: string, t: number): string {
+  const k = t < 0 ? 0 : t > 1 ? 1 : t;
+  const [ar, ag, ab] = hexToRgb01(hexA);
+  const [br, bg, bb] = hexToRgb01(hexB);
+  const toHex = (v: number): string =>
+    Math.round(Math.max(0, Math.min(1, v)) * 255)
+      .toString(16)
+      .padStart(2, '0');
+  return `#${toHex(ar + (br - ar) * k)}${toHex(ag + (bg - ag) * k)}${toHex(ab + (bb - ab) * k)}`;
 }

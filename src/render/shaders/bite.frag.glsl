@@ -27,7 +27,21 @@ void main() {
   vec3 ringCol;
   vec3 coreCol;
   float alpha;
-  if (vKind > 2.5) {
+  if (vKind > 4.5) {
+    // Viral lysis / outbreak shockwave (acid-lime & magenta rupturing double ring)
+    float innerRing = 1.0 - smoothstep(0.0, aa, abs(r - 0.54) - 0.036);
+    ringCol = mix(vec3(0.72, 1.0, 0.22), vec3(0.96, 0.24, 0.72), innerRing);
+    coreCol = vec3(0.92, 1.0, 0.75);
+    float ringMix = clamp(ring + innerRing * 0.82, 0.0, 1.0);
+    alpha = (ringMix * 0.78 + core * 0.65) * fade;
+  } else if (vKind > 3.5) {
+    // Endosymbiosis assimilation burst (emerald-cyan halo)
+    float innerRing = 1.0 - smoothstep(0.0, aa, abs(r - 0.58) - 0.038);
+    ringCol = vec3(0.20, 0.96, 0.78);
+    coreCol = vec3(0.82, 1.0, 0.96);
+    float ringMix = clamp(ring + innerRing * 0.75, 0.0, 1.0);
+    alpha = (ringMix * 0.76 + core * 0.70) * fade;
+  } else if (vKind > 2.5) {
     // Armor deflect spark
     ringCol = vec3(0.42, 0.86, 1.0);
     coreCol = vec3(1.0);
